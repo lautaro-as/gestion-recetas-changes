@@ -715,14 +715,16 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => togglePinRecipe(pinnedRecipe.id)}
-                  className="px-3 py-1.5 rounded-full bg-amber-100 hover:bg-amber-200 text-[#835500] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                >
-                  <span className="material-symbols-outlined text-[14px]">push_pin</span>
-                  <span>Desfijar</span>
-                </button>
+                {(currentUser.role === 'admin' || currentUser.role === 'editor') && (
+                  <button
+                    type="button"
+                    onClick={() => togglePinRecipe(pinnedRecipe.id)}
+                    className="px-3 py-1.5 rounded-full bg-amber-100 hover:bg-amber-200 text-[#835500] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">push_pin</span>
+                    <span>Desfijar</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onOpenDetail(pinnedRecipe)}

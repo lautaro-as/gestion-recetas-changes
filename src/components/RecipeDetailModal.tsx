@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Recipe, RecipeComment, UserProfile } from '../types';
 import { useApp } from '../context/AppContext';
 import { ConfirmDeleteRecipeModal } from './ConfirmDeleteRecipeModal';
@@ -29,7 +29,8 @@ import {
   Store,
   Check,
   Calendar,
-  User
+  User,
+  Pin
 } from 'lucide-react';
 
 interface RecipeDetailModalProps {
@@ -53,6 +54,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
     allUsers,
     toggleLikeRecipe,
     toggleDislikeRecipe,
+    togglePinRecipe,
     toggleWishlist,
     comparingRecipeIds,
     toggleCompareRecipe,
@@ -105,6 +107,18 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
       return 'Fecha pendiente';
     }
   };
+
+  useEffect(() => {
+    if (!initialRecipe) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+    };
+  }, [initialRecipe]);
 
   if (!initialRecipe) return null;
   const recipe = recipes.find((r) => r.id === initialRecipe.id) || initialRecipe;
@@ -199,31 +213,44 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-xs overflow-y-auto cursor-default"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-xs overflow-hidden cursor-default"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-stone-200 overflow-hidden my-auto max-h-[92vh] flex flex-col cursor-default"
+        className="relative w-full max-w-4xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-stone-200 overflow-hidden my-auto max-h-[92vh] flex flex-col cursor-default"
       >
         {/* Top Header Bar */}
-        <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-md px-6 py-3 border-b border-stone-200 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">
-            <span>{recipe.category}</span>
-            <span>•</span>
-            <span className="capitalize">{recipe.difficulty}</span>
+        <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-md px-3 sm:px-6 py-3 border-b border-stone-200 flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-semibold text-stone-500 uppercase tracking-wider min-w-0 truncate">
+            <span className="truncate">{recipe.category}</span>
+            <span className="shrink-0">•</span>
+            <span className="capitalize shrink-0">{recipe.difficulty}</span>
             {recipe.status === 'scheduled' && (
-              <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300">
+              <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300 shrink-0">
                 Programada
               </span>
             )}
             {recipe.status === 'draft' && (
-              <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-800 border border-stone-300">
+              <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-stone-100 text-stone-800 border border-stone-300 shrink-0">
                 Borrador
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+            {isStaff && (
+              <button
+                type="button"
+                onClick={() => togglePinRecipe(recipe.id)}
+                title={recipe.isPinned ? 'Desfijar receta' : 'Fijar receta al inicio (máx. 3)'}
+                className={`p-1.5 sm:p-2 rounded-xl transition-colors cursor-pointer ${
+                  recipe.isPinned ? 'bg-[#E09F3E] text-white' : 'text-stone-600 hover:bg-stone-100'
+                }`}
+              >
+                <Pin className={`w-4 h-4 ${recipe.isPinned ? 'fill-current' : ''}`} />
+              </button>
+            )}
+
             <button
               onClick={() => {
                 if (!isAuthenticated) {
@@ -233,7 +260,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                 toggleWishlist(recipe.id);
               }}
               title={isInWishlist ? 'Quitar de lista de deseos' : 'Guardar en deseos'}
-              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+              className={`p-1.5 sm:p-2 rounded-xl transition-colors cursor-pointer ${
                 isInWishlist ? 'bg-amber-100 text-amber-800' : 'text-stone-600 hover:bg-stone-100'
               }`}
             >
@@ -243,7 +270,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
             <button
               onClick={() => toggleCompareRecipe(recipe.id)}
               title={isComparing ? 'Remover de comparación' : 'Comparar receta'}
-              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+              className={`hidden sm:inline-flex p-2 rounded-xl transition-colors cursor-pointer ${
                 isComparing ? 'bg-sky-100 text-sky-800' : 'text-stone-600 hover:bg-stone-100'
               }`}
             >
@@ -253,7 +280,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
             <button
               onClick={() => setPrintableRecipe(recipe)}
               title="Vista de impresión limpia"
-              className="p-2 text-stone-600 hover:bg-stone-100 rounded-xl transition-colors cursor-pointer"
+              className="hidden sm:inline-flex p-2 text-stone-600 hover:bg-stone-100 rounded-xl transition-colors cursor-pointer"
             >
               <Printer className="w-4 h-4" />
             </button>
@@ -261,7 +288,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
             <button
               onClick={() => setIsDownloadModalOpen(true)}
               title="Descargar receta en formato PDF (Lectura rápida)"
-              className="p-2 text-stone-600 hover:bg-stone-100 rounded-xl transition-colors cursor-pointer"
+              className="p-1.5 sm:p-2 text-stone-600 hover:bg-stone-100 rounded-xl transition-colors cursor-pointer"
             >
               <Download className="w-4 h-4" />
             </button>
@@ -273,7 +300,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                   onEditRecipe(recipe);
                 }}
                 title="Editar receta"
-                className="p-2 text-amber-700 hover:bg-amber-50 rounded-xl transition-colors cursor-pointer"
+                className="p-1.5 sm:p-2 text-amber-700 hover:bg-amber-50 rounded-xl transition-colors cursor-pointer"
               >
                 <Edit3 className="w-4 h-4" />
               </button>
@@ -283,7 +310,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
               <button
                 onClick={handleDelete}
                 title="Eliminar receta"
-                className="p-2 text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
+                className="p-1.5 sm:p-2 text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -298,14 +325,14 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                 onOpenReport(recipe);
               }}
               title="Denunciar receta"
-              className="p-2 text-stone-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
+              className="p-1.5 sm:p-2 text-stone-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
             >
               <Flag className="w-4 h-4" />
             </button>
 
             <button
               onClick={onClose}
-              className="p-2 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-xl transition-colors ml-1"
+              className="p-1.5 sm:p-2 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-xl transition-colors ml-0.5 sm:ml-1"
             >
               <X className="w-5 h-5" />
             </button>
@@ -313,29 +340,29 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
         </div>
 
         {/* Modal Scrollable Body */}
-        <div className="overflow-y-auto p-6 sm:p-8 space-y-8">
-          {/* Hero Section */}
-          <div className="relative rounded-3xl overflow-hidden aspect-[21/9] min-h-[220px] bg-stone-900 shadow-md">
+        <div className="overflow-y-auto overflow-x-hidden p-4 sm:p-8 space-y-6 sm:space-y-8 min-w-0">
+          {/* Hero Section (bounded strictly to modal width on mobile) */}
+          <div className="relative w-full h-56 sm:h-72 md:h-80 rounded-2xl sm:rounded-3xl overflow-hidden bg-stone-900 shadow-md">
             <img
               src={recipe.coverImage}
               alt={recipe.title}
               className="w-full h-full object-cover opacity-90"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-stone-950/85 via-stone-950/40 to-transparent flex flex-col justify-end p-6 text-white">
-              <div className="flex flex-wrap gap-2 mb-2">
+            <div className="absolute inset-0 bg-gradient-to-t from-stone-950/90 via-stone-950/45 to-transparent flex flex-col justify-end p-4 sm:p-6 text-white">
+              <div className="flex flex-wrap gap-1.5 sm:gap-2 mb-1.5 sm:mb-2">
                 {(recipe.tags || []).map((tag) => (
                   <span
                     key={tag}
-                    className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/20 backdrop-blur-md uppercase tracking-wider text-amber-200 border border-white/20"
+                    className="px-2 sm:px-2.5 py-0.5 rounded-full text-[10px] sm:text-xs font-semibold bg-white/20 backdrop-blur-md uppercase tracking-wider text-amber-200 border border-white/20"
                   >
                     {tag.replace('_', ' ')}
                   </span>
                 ))}
               </div>
-              <h1 className="text-2xl sm:text-4xl font-bold font-serif-display leading-tight mb-2">
+              <h1 className="text-xl sm:text-3xl md:text-4xl font-bold font-serif-display leading-tight mb-1.5 sm:mb-2">
                 {recipe.title}
               </h1>
-              <p className="text-stone-300 text-xs sm:text-sm max-w-2xl leading-relaxed">
+              <p className="text-stone-200 text-xs sm:text-sm max-w-2xl leading-relaxed line-clamp-2 sm:line-clamp-3">
                 {recipe.description}
               </p>
             </div>
@@ -492,7 +519,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
               const authorUser = allUsers.find((u) => u.id === recipe.authorId);
               return (
                 <div
-                  className={`flex items-center gap-3 ${onOpenUserProfile && authorUser ? 'cursor-pointer group' : ''}`}
+                  className={`flex items-center gap-3 min-w-0 ${onOpenUserProfile && authorUser ? 'cursor-pointer group' : ''}`}
                   onClick={() => {
                     if (onOpenUserProfile && authorUser) {
                       onOpenUserProfile(authorUser);
@@ -503,11 +530,11 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                   <img
                     src={recipe.authorAvatar}
                     alt={recipe.authorName}
-                    className="w-12 h-12 rounded-full object-cover border-2 border-[#E09F3E] group-hover:scale-105 transition-transform"
+                    className="w-12 h-12 rounded-full object-cover border-2 border-[#E09F3E] group-hover:scale-105 transition-transform shrink-0"
                   />
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-stone-900 text-base group-hover:text-[#835500] transition-colors">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="font-bold text-stone-900 text-base group-hover:text-[#835500] transition-colors truncate">
                         {recipe.authorName}
                       </span>
                       {authorUser && (
@@ -518,11 +545,6 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                       <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#FFDDB9] text-[#714500] font-bold">
                         Autor
                       </span>
-                      {onOpenUserProfile && authorUser && (
-                        <span className="text-[10px] text-[#835500] underline font-medium ml-1">
-                          (Ver perfil)
-                        </span>
-                      )}
                     </div>
                     {recipe.coAuthors.length > 0 && (
                       <div className="text-xs text-stone-600 mt-0.5">

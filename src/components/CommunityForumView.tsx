@@ -7,11 +7,14 @@ import { ThumbsUp, ThumbsDown, Edit3, Trash2 } from 'lucide-react';
 export const CommunityForumView: React.FC = () => {
   const {
     currentUser,
+    isAuthenticated,
+    promptAuthRequired,
     allUsers,
     forumTopics,
     forumReplies,
     createForumTopic,
     createForumReply,
+    toggleForumTopicVote,
     toggleForumReplyVote,
     editForumReply,
     deleteForumReply,
@@ -20,8 +23,9 @@ export const CommunityForumView: React.FC = () => {
   } = useApp();
 
   const [selectedCategory, setSelectedCategory] = useState<string>('todas');
+  const [sortBy, setSortBy] = useState<'relevant' | 'recent'>('relevant');
   const [forumSearch, setForumSearch] = useState('');
-  const [activeTopic, setActiveTopic] = useState<ForumTopic | null>(null);
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [isCreatingTopic, setIsCreatingTopic] = useState(false);
 
   // New topic form state
@@ -35,19 +39,47 @@ export const CommunityForumView: React.FC = () => {
   const [editingReplyId, setEditingReplyId] = useState<string | null>(null);
   const [editingReplyText, setEditingReplyText] = useState('');
 
-  // Topic like state
-  const [likedTopicIds, setLikedTopicIds] = useState<string[]>([]);
+  // Saved topics state
   const [savedTopicIds, setSavedTopicIds] = useState<string[]>([]);
 
-  const toggleTopicLike = (id: string, e: React.MouseEvent) => {
+  const getTopicScore = (topic: ForumTopic): number => {
+    const baseLikes = typeof topic.baseLikes === 'number'
+      ? topic.baseLikes
+      : Math.max(0, (topic.likesCount ?? 0) - (topic.likedUserIds?.length ?? 0));
+    const totalLikes = baseLikes + (topic.likedUserIds?.length ?? 0);
+    const totalDislikes = (topic.baseDislikes ?? 0) + (topic.dislikedUserIds?.length ?? 0);
+    return totalLikes - totalDislikes;
+  };
+
+  const formatTopicDate = (dateStr: string): string => {
+    try {
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return dateStr;
+      return d.toLocaleDateString('es-ES', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+    } catch {
+      return dateStr;
+    }
+  };
+
+  const handleToggleTopicVote = (id: string, type: 'like' | 'dislike', e: React.MouseEvent) => {
     e.stopPropagation();
-    setLikedTopicIds((prev) =>
-      prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
-    );
+    if (!isAuthenticated) {
+      promptAuthRequired('Debes iniciar sesión para valorar discusiones en el foro.');
+      return;
+    }
+    toggleForumTopicVote(id, type);
   };
 
   const toggleTopicSave = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!isAuthenticated) {
+      promptAuthRequired('Debes iniciar sesión para guardar discusiones.');
+      return;
+    }
     setSavedTopicIds((prev) =>
       prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
     );
@@ -61,17 +93,33 @@ export const CommunityForumView: React.FC = () => {
     { id: 'preguntas', label: 'Secretos de chefs' },
   ];
 
-  const filteredTopics = forumTopics.filter((topic) => {
-    const matchesCategory = selectedCategory === 'todas' || topic.category === selectedCategory;
-    const matchesSearch =
-      topic.title.toLowerCase().includes(forumSearch.toLowerCase()) ||
-      topic.content.toLowerCase().includes(forumSearch.toLowerCase()) ||
-      topic.tags.some((t) => t.toLowerCase().includes(forumSearch.toLowerCase()));
-    return matchesCategory && matchesSearch;
-  });
+  const filteredTopics = forumTopics
+    .filter((topic) => {
+      const matchesCategory = selectedCategory === 'todas' || topic.category === selectedCategory;
+      const matchesSearch =
+        topic.title.toLowerCase().includes(forumSearch.toLowerCase()) ||
+        topic.content.toLowerCase().includes(forumSearch.toLowerCase()) ||
+        (topic.tags || []).some((t) => t.toLowerCase().includes(forumSearch.toLowerCase()));
+      return matchesCategory && matchesSearch;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'relevant') {
+        const diff = getTopicScore(b) - getTopicScore(a);
+        if (diff !== 0) return diff;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+
+  const activeTopic = activeTopicId
+    ? forumTopics.find((t) => t.id === activeTopicId) || null
+    : null;
 
   const handleCreateTopicSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAuthenticated) {
+      promptAuthRequired('Debes iniciar sesión para publicar un debate.');
+      return;
+    }
     if (!newTopicTitle.trim() || !newTopicContent.trim()) return;
 
     const tagsArray = newTopicTags
@@ -84,12 +132,15 @@ export const CommunityForumView: React.FC = () => {
     setNewTopicTitle('');
     setNewTopicContent('');
 
-    const created = forumTopics.find((t) => t.id === newId);
-    if (created) setActiveTopic(created);
+    if (newId) setActiveTopicId(newId);
   };
 
   const handleReplySubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAuthenticated) {
+      promptAuthRequired('Debes iniciar sesión para responder en el foro.');
+      return;
+    }
     if (!activeTopic || !replyContent.trim()) return;
     createForumReply(activeTopic.id, replyContent);
     setReplyContent('');
@@ -128,7 +179,13 @@ export const CommunityForumView: React.FC = () => {
         <div className="shrink-0">
           <button
             type="button"
-            onClick={() => setIsCreatingTopic(true)}
+            onClick={() => {
+              if (!isAuthenticated) {
+                promptAuthRequired('Debes iniciar sesión para publicar un debate en la comunidad.');
+                return;
+              }
+              setIsCreatingTopic(true);
+            }}
             className="inline-flex items-center gap-2 bg-[#E09F3E] text-white text-sm font-bold px-6 py-3.5 rounded-full shadow-[0_4px_16px_rgba(224,159,62,0.4)] hover:bg-[#835500] transition-all duration-200 transform hover:-translate-y-0.5 cursor-pointer"
           >
             <span className="material-symbols-outlined text-[20px]">add</span>
@@ -146,7 +203,7 @@ export const CommunityForumView: React.FC = () => {
               type="button"
               onClick={() => {
                 setSelectedCategory(c.id);
-                setActiveTopic(null);
+                setActiveTopicId(null);
               }}
               className={`shrink-0 px-4 py-2 rounded-full text-xs sm:text-sm font-semibold transition-all cursor-pointer whitespace-nowrap ${
                 selectedCategory === c.id
@@ -159,8 +216,23 @@ export const CommunityForumView: React.FC = () => {
           ))}
         </ScrollableFilterBar>
 
-        <div className="flex items-center gap-2 px-2 border-t lg:border-t-0 pt-3 lg:pt-0">
-          <div className="relative w-full lg:w-64">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 px-2 border-t lg:border-t-0 pt-3 lg:pt-0">
+          <div className="relative shrink-0">
+            <select
+              aria-label="Ordenar discusiones del foro"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'relevant' | 'recent')}
+              className="w-full sm:w-auto pl-3.5 pr-8 py-2 bg-[#F3F3F3] rounded-full text-xs sm:text-sm font-semibold text-[#333333] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#E09F3E] appearance-none cursor-pointer transition-all"
+            >
+              <option value="relevant">Más relevantes (más likes)</option>
+              <option value="recent">Más recientes</option>
+            </select>
+            <span className="material-symbols-outlined text-[18px] text-[#837564] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+              expand_more
+            </span>
+          </div>
+
+          <div className="relative w-full lg:w-60">
             <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-[#837564]">
               search
             </span>
@@ -184,7 +256,7 @@ export const CommunityForumView: React.FC = () => {
             <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-[0_4px_20px_rgba(0,0,0,0.05)] border border-gray-100 space-y-6">
               <button
                 type="button"
-                onClick={() => setActiveTopic(null)}
+                onClick={() => setActiveTopicId(null)}
                 className="inline-flex items-center gap-1.5 text-xs font-bold text-[#835500] hover:underline cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[18px]">arrow_back</span>
@@ -193,7 +265,7 @@ export const CommunityForumView: React.FC = () => {
 
               <div className="border-b border-gray-100 pb-5">
                 <div className="flex items-center gap-2 mb-2 flex-wrap">
-                  {activeTopic.tags.map((tag) => (
+                  {(activeTopic.tags || []).map((tag) => (
                     <span
                       key={tag}
                       className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#FFF4E5] text-[#865300]"
@@ -201,7 +273,7 @@ export const CommunityForumView: React.FC = () => {
                       #{tag}
                     </span>
                   ))}
-                  <span className="text-xs text-stone-400">• {activeTopic.createdAt}</span>
+                  <span className="text-xs text-stone-400">• {formatTopicDate(activeTopic.createdAt)}</span>
                 </div>
                 <h2 className="font-display text-2xl font-bold text-[#000000] mb-3">
                   {activeTopic.title}
@@ -223,39 +295,62 @@ export const CommunityForumView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={(e) => toggleTopicLike(activeTopic.id, e)}
-                      title="Voto positivo / Like"
-                      className={`px-3 py-1.5 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 text-xs ${
-                        likedTopicIds.includes(activeTopic.id)
-                          ? 'bg-[#FFDDB9] text-[#835500] font-bold'
-                          : 'text-stone-600 bg-stone-100 hover:text-[#835500] hover:bg-stone-200/70'
-                      }`}
-                    >
-                      <ThumbsUp className="w-3.5 h-3.5" />
-                      <span>{(activeTopic.baseLikes ?? 24) + (likedTopicIds.includes(activeTopic.id) ? 1 : 0)} votos</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => toggleTopicSave(activeTopic.id, e)}
-                      title="Guardar discusión"
-                      className={`px-3 py-1.5 rounded-xl transition-colors cursor-pointer text-xs flex items-center gap-1.5 ${
-                        savedTopicIds.includes(activeTopic.id)
-                          ? 'bg-amber-100 text-amber-900 font-bold'
-                          : 'text-stone-600 bg-stone-100 hover:text-stone-800 hover:bg-stone-200/70'
-                      }`}
-                    >
-                      <span
-                        className="material-symbols-outlined text-[16px]"
-                        style={savedTopicIds.includes(activeTopic.id) ? { fontVariationSettings: "'FILL' 1" } : {}}
-                      >
-                        bookmark
-                      </span>
-                      <span>Guardar</span>
-                    </button>
-                  </div>
+                  {(() => {
+                    const topicScore = getTopicScore(activeTopic);
+                    const isTopicLiked = (activeTopic.likedUserIds || []).includes(currentUser.id);
+                    const isTopicDisliked = (activeTopic.dislikedUserIds || []).includes(currentUser.id);
+                    return (
+                      <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleTopicVote(activeTopic.id, 'like', e)}
+                            title="Voto positivo / Me gusta"
+                            className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 text-xs ${
+                              isTopicLiked
+                                ? 'bg-[#FFDDB9] text-[#835500] font-bold'
+                                : 'text-stone-600 hover:text-[#835500] hover:bg-stone-200/70'
+                            }`}
+                          >
+                            <ThumbsUp className="w-3.5 h-3.5" />
+                            <span>{topicScore} votos</span>
+                          </button>
+                          <div className="h-4 w-px bg-stone-300" />
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleTopicVote(activeTopic.id, 'dislike', e)}
+                            title="Voto negativo / No me gusta"
+                            className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                              isTopicDisliked
+                                ? 'bg-red-100 text-red-700 font-bold'
+                                : 'text-stone-500 hover:text-red-600 hover:bg-stone-200/70'
+                            }`}
+                          >
+                            <ThumbsDown className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => toggleTopicSave(activeTopic.id, e)}
+                          title="Guardar discusión"
+                          className={`px-3 py-1.5 rounded-xl transition-colors cursor-pointer text-xs flex items-center gap-1.5 ${
+                            savedTopicIds.includes(activeTopic.id)
+                              ? 'bg-amber-100 text-amber-900 font-bold'
+                              : 'text-stone-600 bg-stone-100 hover:text-stone-800 hover:bg-stone-200/70'
+                          }`}
+                        >
+                          <span
+                            className="material-symbols-outlined text-[16px]"
+                            style={savedTopicIds.includes(activeTopic.id) ? { fontVariationSettings: "'FILL' 1" } : {}}
+                          >
+                            bookmark
+                          </span>
+                          <span>Guardar</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -488,14 +583,15 @@ export const CommunityForumView: React.FC = () => {
             // Feed of Horizontal Cards
             <>
               {filteredTopics.map((topic, index) => {
-                const isLiked = likedTopicIds.includes(topic.id);
+                const isLiked = (topic.likedUserIds || []).includes(currentUser.id);
+                const topicScore = getTopicScore(topic);
                 const isSaved = savedTopicIds.includes(topic.id);
                 const replies = forumReplies.filter((r) => r.topicId === topic.id);
 
                 return (
                   <article
                     key={topic.id}
-                    onClick={() => setActiveTopic(topic)}
+                    onClick={() => setActiveTopicId(topic.id)}
                     className="group bg-white rounded-3xl p-5 sm:p-6 shadow-[0_4px_20px_rgba(0,0,0,0.05)] hover:shadow-[0_12px_28px_rgba(0,0,0,0.08)] transition-all duration-300 border border-gray-100 cursor-pointer"
                   >
                     <div className="flex flex-col sm:flex-row gap-5">
@@ -527,7 +623,7 @@ export const CommunityForumView: React.FC = () => {
                       <div className="flex-1 flex flex-col justify-between">
                         <div>
                           <div className="flex items-center gap-2 mb-2 flex-wrap">
-                            {topic.tags.map((tag) => (
+                            {(topic.tags || []).map((tag) => (
                               <span
                                 key={tag}
                                 className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#FFF4E5] text-[#865300]"
@@ -535,7 +631,7 @@ export const CommunityForumView: React.FC = () => {
                                 #{tag}
                               </span>
                             ))}
-                            <span className="text-xs text-gray-400">• {topic.createdAt}</span>
+                            <span className="text-xs text-gray-400">• {formatTopicDate(topic.createdAt)}</span>
                           </div>
 
                           <h3 className="text-lg sm:text-xl font-bold text-[#000000] group-hover:text-[#835500] transition-colors mb-2 font-display leading-snug">
@@ -575,18 +671,13 @@ export const CommunityForumView: React.FC = () => {
 
                             <button
                               type="button"
-                              onClick={(e) => toggleTopicLike(topic.id, e)}
+                              onClick={(e) => handleToggleTopicVote(topic.id, 'like', e)}
                               className={`flex items-center gap-1 text-xs cursor-pointer ${
-                                isLiked ? 'text-[#AB3333] font-bold' : 'hover:text-[#AB3333]'
+                                isLiked ? 'text-[#835500] font-bold' : 'hover:text-[#835500]'
                               }`}
                             >
-                              <span
-                                className="material-symbols-outlined text-[18px]"
-                                style={isLiked ? { fontVariationSettings: "'FILL' 1" } : {}}
-                              >
-                                favorite
-                              </span>
-                              <span>{topic.repliesCount * 3 + (isLiked ? 1 : 0)}</span>
+                              <ThumbsUp className={`w-3.5 h-3.5 ${isLiked ? 'fill-current' : ''}`} />
+                              <span>{topicScore} votos</span>
                             </button>
 
                             <button
@@ -717,7 +808,13 @@ export const CommunityForumView: React.FC = () => {
                     {chef.id !== currentUser.id && (
                       <button
                         type="button"
-                        onClick={() => followUserToggle(chef.id)}
+                        onClick={() => {
+                          if (!isAuthenticated) {
+                            promptAuthRequired('Debes iniciar sesión para seguir a otros cocineros.');
+                            return;
+                          }
+                          followUserToggle(chef.id);
+                        }}
                         className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
                           isFollowing
                             ? 'bg-[#FFDDB9] text-[#2B1700] border-transparent'

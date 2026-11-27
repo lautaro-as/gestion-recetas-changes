@@ -56,7 +56,7 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
   );
   const isStaff = currentUser?.role === 'editor' || currentUser?.role === 'admin';
   const canEdit = isAuthor || isCoAuthor || isStaff;
-  const canPin = isAuthor || isStaff;
+  const canPin = isStaff;
   const canDelete = isAuthor || isStaff;
 
   const totalTime = recipe.prepTimeMin + recipe.cookTimeMin;
@@ -113,7 +113,7 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
           )}
         </div>
 
-        {/* Action icons container: Direct Pin (if author/staff) and Wishlist */}
+        {/* Action icons container: Direct Pin (solo admin/editor) and Wishlist */}
         <div className="absolute bottom-3 right-3 flex items-center gap-1.5 z-10">
           {canPin && (
             <button
@@ -122,8 +122,8 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
                 e.stopPropagation();
                 togglePinRecipe(recipe.id);
               }}
-              aria-label={recipe.isPinned ? "Desfijar del perfil" : "Fijar en la parte superior del perfil"}
-              title={recipe.isPinned ? "Receta fijada al inicio de tu perfil (clic para desfijar)" : "Fijar en la parte superior de tu perfil personal"}
+              aria-label={recipe.isPinned ? "Desfijar receta" : "Fijar receta al inicio del catálogo"}
+              title={recipe.isPinned ? "Receta fijada al inicio (clic para desfijar)" : "Fijar receta al inicio del catálogo (máx. 3)"}
               className={`w-8 h-8 rounded-full backdrop-blur-md flex items-center justify-center shadow-sm transition-all cursor-pointer ${
                 recipe.isPinned
                   ? 'bg-[#E09F3E] text-white ring-2 ring-white scale-105 shadow-md'

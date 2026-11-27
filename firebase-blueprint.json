@@ -56,8 +56,11 @@
         "nutrition": { "type": "object" },
         "likesCount": { "type": "number" },
         "dislikesCount": { "type": "number" },
+        "baseLikes": { "type": "number" },
+        "baseDislikes": { "type": "number" },
         "likedUserIds": { "type": "array" },
         "dislikedUserIds": { "type": "array" },
+        "isPinned": { "type": "boolean" },
         "commentsCount": { "type": "number" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
@@ -105,7 +108,11 @@
         "viewsCount": { "type": "number" },
         "repliesCount": { "type": "number" },
         "likesCount": { "type": "number" },
+        "dislikesCount": { "type": "number" },
+        "baseLikes": { "type": "number" },
+        "baseDislikes": { "type": "number" },
         "likedUserIds": { "type": "array" },
+        "dislikedUserIds": { "type": "array" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" },
         "lastActivityAt": { "type": "string" }

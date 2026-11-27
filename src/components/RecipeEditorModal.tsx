@@ -200,6 +200,21 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
   const isStaff = currentUser.role === 'editor' || currentUser.role === 'admin';
   const canEdit = isAuthor || isCoAuthor || isStaff;
 
+  const formBodyRef = useRef<HTMLDivElement>(null);
+  const schedulePickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const toggleTag = (tag: DietaryTag) => {
@@ -325,17 +340,17 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-xs overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-xs overflow-hidden">
       <div className="relative w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-stone-200 overflow-hidden my-auto max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="bg-amber-600 px-6 py-4 text-white flex items-center justify-between sticky top-0 z-20">
-          <div className="flex items-center gap-2.5">
-            <Sparkles className="w-5 h-5 text-amber-200" />
-            <div>
-              <h2 className="font-bold text-lg leading-tight">
+        <div className="shrink-0 bg-amber-600 px-5 sm:px-6 py-4 text-white flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles className="w-5 h-5 text-amber-200 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-bold text-base sm:text-lg leading-tight truncate">
                 {recipeToEdit ? 'Editar Receta' : 'Nueva Creación Culinaria'}
               </h2>
-              <p className="text-xs text-amber-100">
+              <p className="text-xs text-amber-100 truncate">
                 {recipeToEdit
                   ? `Modificando "${recipeToEdit.title}" (${recipeToEdit.status === 'draft' ? 'Borrador' : recipeToEdit.status === 'scheduled' ? 'Programada' : 'Publicada'})`
                   : 'Estructura ingredientes, paso a paso, etiquetas dietéticas y programación'}
@@ -343,15 +358,17 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="text-amber-200 hover:text-white p-1 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+            className="text-amber-200 hover:text-white p-1 rounded-xl hover:bg-white/10 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Scrollable Form */}
-        <form onSubmit={handleSubmit} className="overflow-y-auto p-6 sm:p-8 space-y-6">
+        {/* Form with internal scroll body + fixed footer */}
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          <div ref={formBodyRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-5 sm:p-8 space-y-6">
           {/* Status & Permissions Notice Banner */}
           {recipeToEdit && (
             <div className="space-y-3">
@@ -1168,22 +1185,18 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <label
-                    className={`flex items-center gap-2 p-3 rounded-xl border cursor-pointer transition-all ${
+                <div role="radiogroup" aria-label="Estado de publicación" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={status === 'published'}
+                    onClick={() => setStatus('published')}
+                    className={`flex items-center gap-2 p-3 rounded-xl border cursor-pointer transition-all text-left ${
                       status === 'published'
                         ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                        : 'bg-white text-stone-700 border-amber-200'
+                        : 'bg-white text-stone-700 border-amber-200 hover:bg-amber-100/40'
                     }`}
                   >
-                    <input
-                      type="radio"
-                      name="status"
-                      value="published"
-                      checked={status === 'published'}
-                      onChange={() => setStatus('published')}
-                      className="sr-only"
-                    />
                     <CheckCircle className="w-4 h-4 shrink-0" />
                     <div className="text-xs">
                       <div className="font-bold">Publicar Ahora</div>
@@ -1191,23 +1204,19 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
                         Visible de inmediato
                       </div>
                     </div>
-                  </label>
+                  </button>
 
-                  <label
-                    className={`flex items-center gap-2 p-3 rounded-xl border cursor-pointer transition-all ${
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={status === 'draft'}
+                    onClick={() => setStatus('draft')}
+                    className={`flex items-center gap-2 p-3 rounded-xl border cursor-pointer transition-all text-left ${
                       status === 'draft'
                         ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                        : 'bg-white text-stone-700 border-amber-200'
+                        : 'bg-white text-stone-700 border-amber-200 hover:bg-amber-100/40'
                     }`}
                   >
-                    <input
-                      type="radio"
-                      name="status"
-                      value="draft"
-                      checked={status === 'draft'}
-                      onChange={() => setStatus('draft')}
-                      className="sr-only"
-                    />
                     <Save className="w-4 h-4 shrink-0" />
                     <div className="text-xs">
                       <div className="font-bold">Guardar Borrador</div>
@@ -1215,23 +1224,24 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
                         {recipeToEdit?.status === 'draft' ? 'Continuar en borrador' : 'Solo visible para ti'}
                       </div>
                     </div>
-                  </label>
+                  </button>
 
-                  <label
-                    className={`flex items-center gap-2 p-3 rounded-xl border cursor-pointer transition-all ${
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={status === 'scheduled'}
+                    onClick={() => {
+                      setStatus('scheduled');
+                      requestAnimationFrame(() => {
+                        schedulePickerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      });
+                    }}
+                    className={`flex items-center gap-2 p-3 rounded-xl border cursor-pointer transition-all text-left ${
                       status === 'scheduled'
                         ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                        : 'bg-white text-stone-700 border-amber-200'
+                        : 'bg-white text-stone-700 border-amber-200 hover:bg-amber-100/40'
                     }`}
                   >
-                    <input
-                      type="radio"
-                      name="status"
-                      value="scheduled"
-                      checked={status === 'scheduled'}
-                      onChange={() => setStatus('scheduled')}
-                      className="sr-only"
-                    />
                     <Calendar className="w-4 h-4 shrink-0" />
                     <div className="text-xs">
                       <div className="font-bold">Programar Lanzamiento</div>
@@ -1239,12 +1249,15 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
                         Fecha y hora exacta
                       </div>
                     </div>
-                  </label>
+                  </button>
                 </div>
 
                 {status === 'scheduled' && (
-                  <div className="w-full p-4 bg-white rounded-2xl border border-amber-300 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                    <div className="flex items-center gap-2">
+                  <div
+                    ref={schedulePickerRef}
+                    className="w-full p-4 bg-white rounded-2xl border border-amber-300 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
                       <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
                       <span className="text-xs font-bold text-stone-800">
                         Fecha y Hora de Publicación Automática:
@@ -1262,9 +1275,10 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
               </>
             )}
           </div>
+          </div>
 
-          {/* Footer Submit Buttons */}
-          <div className="sticky bottom-0 bg-white/95 backdrop-blur-md pt-3 border-t border-stone-200 flex items-center justify-end gap-3">
+          {/* Fixed Footer Submit Buttons */}
+          <div className="shrink-0 bg-white/95 backdrop-blur-md px-5 sm:px-6 py-3.5 border-t border-stone-200 flex items-center justify-end gap-3">
             <button
               type="button"
               onClick={onClose}

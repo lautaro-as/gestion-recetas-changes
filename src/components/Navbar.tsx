@@ -317,8 +317,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                             key={notif.id}
                             onClick={() => {
                               markNotificationAsRead(notif.id);
-                              if (notif.linkTarget && onSelectRecipeById) {
-                                onSelectRecipeById(notif.linkTarget);
+                              if (notif.linkTarget) {
+                                if (notif.linkTarget.startsWith('top-')) {
+                                  setActiveView('foro');
+                                  setShowNotifMenu(false);
+                                } else if (onSelectRecipeById) {
+                                  onSelectRecipeById(notif.linkTarget);
+                                  setShowNotifMenu(false);
+                                }
+                              } else if (notif.type === 'moderation' && isAdmin) {
+                                setActiveView('moderacion');
                                 setShowNotifMenu(false);
                               }
                             }}
@@ -348,9 +356,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                               <p className="text-xs text-stone-600 leading-snug break-words">
                                 {notif.message}
                               </p>
-                              {notif.linkTarget && (
+                              {(notif.linkTarget || (notif.type === 'moderation' && isAdmin)) && (
                                 <span className="text-[10px] text-[#835500] font-semibold underline mt-1 inline-block">
-                                  Ver receta →
+                                  {notif.linkTarget?.startsWith('top-')
+                                    ? 'Ver debate en foro →'
+                                    : notif.linkTarget
+                                    ? 'Ver receta →'
+                                    : 'Ir a moderación →'}
                                 </span>
                               )}
                             </div>

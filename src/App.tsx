@@ -36,11 +36,14 @@ import {
   Search,
   Filter,
   CheckCircle,
+  AlertTriangle,
   HelpCircle,
   ShieldCheck,
   ShoppingBag,
   HeartHandshake
 } from 'lucide-react';
+
+const EXPLORE_ITEMS_PER_PAGE = 8;
 
 function AppContent() {
   const {
@@ -56,6 +59,7 @@ function AppContent() {
     setRecipeToConfirmDownload,
     executeDownloadRecipePdf,
     toast,
+    toastVariant,
     promptAuthRequired,
     authPromptTrigger,
   } = useApp();
@@ -97,6 +101,12 @@ function AppContent() {
   const [selectedDifficulty, setSelectedDifficulty] = useState('todas');
   const [maxTime, setMaxTime] = useState(180);
   const [sortBy, setSortBy] = useState<'popular' | 'recent' | 'time' | 'calories'>('popular');
+  const [currentPage, setCurrentPage] = useState(1);
+
+  // Reset pagination to page 1 when filters, search, or sort change
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, searchScope, selectedSpecificIngredients, selectedCategory, selectedTags, selectedDifficulty, maxTime, sortBy]);
 
   // Modals state
   const [selectedRecipeDetail, setSelectedRecipeDetail] = useState<Recipe | null>(null);
@@ -219,6 +229,11 @@ function AppContent() {
         };
       })
       .sort((a, b) => {
+        // Pinned recipes always appear first in the catalog
+        const aPinned = a.recipe.isPinned ? 1 : 0;
+        const bPinned = b.recipe.isPinned ? 1 : 0;
+        if (aPinned !== bPinned) return bPinned - aPinned;
+
         if (sortBy === 'popular') return (b.recipe.likesCount || 0) - (a.recipe.likesCount || 0);
         if (sortBy === 'recent') return new Date(b.recipe.createdAt).getTime() - new Date(a.recipe.createdAt).getTime();
         if (sortBy === 'time') return (a.recipe.prepTimeMin + a.recipe.cookTimeMin) - (b.recipe.prepTimeMin + b.recipe.cookTimeMin);
@@ -245,6 +260,15 @@ function AppContent() {
     sortBy,
     currentUser,
   ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRecipesWithMeta.length / EXPLORE_ITEMS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * EXPLORE_ITEMS_PER_PAGE;
+  const endIndex = Math.min(startIndex + EXPLORE_ITEMS_PER_PAGE, filteredRecipesWithMeta.length);
+  const paginatedRecipes = useMemo(
+    () => filteredRecipesWithMeta.slice(startIndex, startIndex + EXPLORE_ITEMS_PER_PAGE),
+    [filteredRecipesWithMeta, startIndex]
+  );
 
   const handleOpenReport = (type: 'recipe' | 'profile', id: string, title: string) => {
     if (!isAuthenticated) {
@@ -298,8 +322,18 @@ function AppContent() {
           onBrowseAsGuest={() => setIsBrowsingAsGuest(true)}
         />
         {toast && (
-          <div className="fixed bottom-6 right-6 z-50 max-w-md bg-stone-900 text-white px-5 py-3 rounded-2xl shadow-2xl border border-stone-700 text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200">
-            <CheckCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          <div
+            className={`fixed bottom-6 right-6 z-50 max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
+              toastVariant === 'warning' || toastVariant === 'error'
+                ? 'bg-amber-950 text-amber-100 border-amber-500'
+                : 'bg-stone-900 text-white border-stone-700'
+            }`}
+          >
+            {toastVariant === 'warning' || toastVariant === 'error' ? (
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            ) : (
+              <CheckCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            )}
             <span>{toast}</span>
           </div>
         )}
@@ -534,7 +568,7 @@ function AppContent() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                  {filteredRecipesWithMeta.map((item, idx) => (
+                  {paginatedRecipes.map((item, idx) => (
                     <RecipeCard
                       key={item.recipe.id ? `${item.recipe.id}-${idx}` : `recipe-${idx}`}
                       recipe={item.recipe}
@@ -547,14 +581,67 @@ function AppContent() {
                 </div>
               )}
 
-              {/* Bottom Pagination Info */}
-              <div className="mt-12 flex flex-col sm:flex-row items-center justify-between gap-6 py-6 border-t border-stone-200/60">
+              {/* Bottom Pagination Controls */}
+              <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-4 py-6 border-t border-stone-200/60">
                 <div className="flex items-center gap-2 text-[#333333] text-xs sm:text-sm">
-                  <span>Mostrando <strong>1 - {filteredRecipesWithMeta.length}</strong> de <strong>{recipes.length}</strong> recetas</span>
+                  <span>
+                    Mostrando{' '}
+                    <strong>
+                      {filteredRecipesWithMeta.length === 0 ? 0 : startIndex + 1} - {endIndex}
+                    </strong>{' '}
+                    de <strong>{filteredRecipesWithMeta.length}</strong> recetas
+                  </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-[#714500] font-semibold">Gusto • Cocina de Autor</span>
-                </div>
+
+                {totalPages > 1 ? (
+                  <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                    <button
+                      type="button"
+                      disabled={safePage === 1}
+                      onClick={() => {
+                        setCurrentPage((p) => Math.max(1, p - 1));
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="px-3.5 py-1.5 rounded-full text-xs font-bold border border-stone-300 bg-white text-stone-700 hover:bg-[#FFDDB9]/50 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
+                    >
+                      Anterior
+                    </button>
+
+                    {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => {
+                          setCurrentPage(pageNum);
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className={`w-8 h-8 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                          pageNum === safePage
+                            ? 'bg-[#E09F3E] text-white shadow-xs'
+                            : 'bg-white border border-stone-300 text-stone-700 hover:bg-[#FFDDB9]/50'
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    ))}
+
+                    <button
+                      type="button"
+                      disabled={safePage === totalPages}
+                      onClick={() => {
+                        setCurrentPage((p) => Math.min(totalPages, p + 1));
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="px-3.5 py-1.5 rounded-full text-xs font-bold border border-stone-300 bg-white text-stone-700 hover:bg-[#FFDDB9]/50 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
+                    >
+                      Siguiente
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-[#714500] font-semibold">Gusto • Cocina de Autor</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -719,8 +806,18 @@ function AppContent() {
 
       {/* Toast Notification Popup */}
       {toast && (
-        <div className="fixed bottom-6 right-6 z-50 max-w-md bg-stone-900 text-white px-5 py-3 rounded-2xl shadow-2xl border border-stone-700 text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200">
-          <CheckCircle className="w-4 h-4 text-amber-400 shrink-0" />
+        <div
+          className={`fixed bottom-6 right-6 z-50 max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
+            toastVariant === 'warning' || toastVariant === 'error'
+              ? 'bg-amber-950 text-amber-100 border-amber-500'
+              : 'bg-stone-900 text-white border-stone-700'
+          }`}
+        >
+          {toastVariant === 'warning' || toastVariant === 'error' ? (
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          ) : (
+            <CheckCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          )}
           <span>{toast}</span>
         </div>
       )}

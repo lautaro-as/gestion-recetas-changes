@@ -116,6 +116,8 @@ export interface Recipe {
   nutrition: NutritionalInfo;
   likesCount: number;
   dislikesCount: number;
+  baseLikes?: number;
+  baseDislikes?: number;
   likedUserIds: string[];
   dislikedUserIds: string[];
   commentsCount: number;
@@ -167,6 +169,7 @@ export interface ForumTopic {
   baseLikes?: number;
   baseDislikes?: number;
   likesCount?: number;
+  dislikesCount?: number;
   likedUserIds?: string[];
   dislikedUserIds?: string[];
 }
