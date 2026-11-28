@@ -28,7 +28,7 @@
       ]
     },
     {
-      "source": "/.well-known/(.*)",
+      "source": "/.well-known/assetlinks.json",
       "headers": [
         {
           "key": "Content-Type",

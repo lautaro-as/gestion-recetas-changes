@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.gusto_recetas.twa",
+        "sha256_cert_fingerprints": ["EF:59:C5:DC:07:CF:63:3C:F2:9C:33:95:0A:78:AB:64:31:0C:34:4D:B4:88:8C:87:8C:7F:BA:30:09:A1:46:71"]
+      }
+    }]
