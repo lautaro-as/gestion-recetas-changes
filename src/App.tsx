@@ -219,10 +219,18 @@ function AppContent() {
           return false;
         }
 
-        // Time filter
-        const totalTime = recipe.prepTimeMin + recipe.cookTimeMin;
-        if (totalTime > maxTime) {
-          return false;
+        // Time filter (maxTime >= 180 means "Cualquier tiempo" -> no upper bound)
+        const totalTime = (recipe.prepTimeMin || 0) + (recipe.cookTimeMin || 0);
+        if (maxTime < 180) {
+          if (maxTime <= 30 && totalTime > 30) {
+            return false;
+          }
+          if (maxTime > 30 && maxTime <= 60 && (totalTime < 30 || totalTime > 60)) {
+            return false;
+          }
+          if (maxTime > 60 && totalTime <= 60) {
+            return false;
+          }
         }
 
         return true;

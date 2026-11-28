@@ -60,7 +60,12 @@ export const ModerationAdminPanel: React.FC<ModerationAdminPanelProps> = ({ onOp
     );
   }
 
-  const filteredReports = reports.filter((r) => {
+  const activeRecipeIds = new Set(recipes.map((rec) => rec.id));
+  const validReports = reports.filter(
+    (r) => r.targetType !== 'recipe' || activeRecipeIds.has(r.targetId)
+  );
+
+  const filteredReports = validReports.filter((r) => {
     if (filterStatus === 'pending') return r.status === 'pending';
     if (filterStatus === 'resolved') return r.status !== 'pending';
     return true;
@@ -92,8 +97,8 @@ export const ModerationAdminPanel: React.FC<ModerationAdminPanelProps> = ({ onOp
     setReportToDelete(null);
   };
 
-  const pendingCount = reports.filter((r) => r.status === 'pending').length;
-  const resolvedCount = reports.filter((r) => r.status !== 'pending').length;
+  const pendingCount = validReports.filter((r) => r.status === 'pending').length;
+  const resolvedCount = validReports.filter((r) => r.status !== 'pending').length;
 
   return (
     <div className="space-y-6">
@@ -187,7 +192,7 @@ export const ModerationAdminPanel: React.FC<ModerationAdminPanelProps> = ({ onOp
                     : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100'
                 }`}
               >
-                Todos ({reports.length})
+                Todos ({validReports.length})
               </button>
             </div>
           </div>

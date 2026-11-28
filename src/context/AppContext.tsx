@@ -69,6 +69,14 @@ const LEGACY_SEED_IDS = {
 
 const LEGACY_USER_ID_SET = new Set(LEGACY_SEED_IDS.users);
 
+const isObsoleteForumTopic = (t: any): boolean => {
+  const title = (t?.title || '').trim().toLowerCase();
+  return (
+    LEGACY_SEED_IDS.forum_topics.includes(t?.id) ||
+    title === '¿cómo detener el incendio de una casa al intentar hacer una chocotorta?'
+  );
+};
+
 const DEFAULT_AVATAR = '/assets/aistudio/default_avatar_b96d7689.jpg';
 
 const GUEST_USER: UserProfile = {
@@ -334,6 +342,7 @@ interface AppContextType {
   forumTopics: ForumTopic[];
   forumReplies: ForumReply[];
   createForumTopic: (category: ForumTopic['category'], title: string, content: string, tags: string[]) => string;
+  deleteForumTopic: (topicId: string) => boolean;
   createForumReply: (topicId: string, content: string) => void;
   toggleForumTopicVote: (topicId: string, type: 'like' | 'dislike') => void;
   toggleForumReplyLike: (replyId: string) => void;
@@ -408,6 +417,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [authPromptTrigger, setAuthPromptTrigger] = useState<number>(0);
   const publishingScheduledRef = useRef<Set<string>>(new Set());
   const usersSyncedRef = useRef(false);
+  const recipesSyncedRef = useRef(false);
+  const reportsSyncedRef = useRef(false);
 
   const showToast = (msg: string, variant: 'success' | 'warning' | 'error' = 'success') => {
     setToastVariant(variant);
@@ -480,7 +491,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     readArrayCache(STORAGE_KEYS.COMMENTS_CACHE, normalizeComment)
   );
   const [forumTopics, setForumTopics] = useState<ForumTopic[]>(() =>
-    readArrayCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, normalizeForumTopic)
+    readArrayCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, normalizeForumTopic).filter((t) => !isObsoleteForumTopic(t))
   );
   const [forumReplies, setForumReplies] = useState<ForumReply[]>(() =>
     readArrayCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, normalizeForumReply)
@@ -615,6 +626,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const list = snapshot.docs
           .map((d) => normalizeRecipe(d.data()))
           .filter((r) => !LEGACY_SEED_IDS.recipes.includes(r.id));
+        recipesSyncedRef.current = true;
         setRecipes(list);
         writeCache(STORAGE_KEYS.RECIPES_CACHE, list);
         setIsFirebaseReady(true);
@@ -657,9 +669,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubTopics = onSnapshot(
       collection(db, 'forum_topics'),
       (snapshot) => {
+        const obsoleteDocs = snapshot.docs.filter((d) => isObsoleteForumTopic({ ...d.data(), id: d.id }));
+        obsoleteDocs.forEach((d) => {
+          deleteDoc(doc(db, 'forum_topics', d.id)).catch(() => {});
+          getDocs(query(collection(db, 'forum_replies'), where('topicId', '==', d.id)))
+            .then((repSnap) => {
+              repSnap.docs.forEach((rd) => {
+                deleteDoc(doc(db, 'forum_replies', rd.id)).catch(() => {});
+              });
+            })
+            .catch(() => {});
+        });
+
         const list = snapshot.docs
           .map((d) => normalizeForumTopic(d.data()))
-          .filter((t) => !LEGACY_SEED_IDS.forum_topics.includes(t.id));
+          .filter((t) => !isObsoleteForumTopic(t));
         setForumTopics(list);
         writeCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, list);
       },
@@ -685,6 +709,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubReports = onSnapshot(
       collection(db, 'moderation_reports'),
       (snapshot) => {
+        reportsSyncedRef.current = true;
         const list = snapshot.docs
           .map((d) => d.data() as ModerationReport)
           .filter((r) => !LEGACY_SEED_IDS.moderation_reports.includes(r.id))
@@ -771,6 +796,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       sessionStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
     }
   }, [users, isAuthenticated, currentUserId]);
+
+  // Automatically remove moderation reports assigned to recipes that no longer exist
+  useEffect(() => {
+    if (!recipesSyncedRef.current || !reportsSyncedRef.current) return;
+    const activeRecipeIds = new Set(recipes.map((r) => r.id));
+    const orphanedRecipeReports = reports.filter(
+      (rep) => rep.targetType === 'recipe' && !activeRecipeIds.has(rep.targetId)
+    );
+    if (orphanedRecipeReports.length === 0) return;
+
+    const orphanedIds = new Set(orphanedRecipeReports.map((r) => r.id));
+    setReports((prev) => {
+      const next = prev.filter((r) => !orphanedIds.has(r.id));
+      writeCache(STORAGE_KEYS.REPORTS_CACHE, next);
+      return next;
+    });
+    orphanedRecipeReports.forEach((orphan) => {
+      deleteDoc(doc(db, 'moderation_reports', orphan.id)).catch(() => {});
+    });
+  }, [recipes, reports]);
 
   const dispatchNotification = (data: Omit<AppNotification, 'id' | 'createdAt' | 'read'>) => {
     if (!data.userId) return;
@@ -1611,6 +1656,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
 
+    const relatedReports = reports.filter((r) => r.targetType === 'recipe' && r.targetId === id);
+    if (relatedReports.length > 0) {
+      setReports((prev) => {
+        const next = prev.filter((r) => !(r.targetType === 'recipe' && r.targetId === id));
+        writeCache(STORAGE_KEYS.REPORTS_CACHE, next);
+        return next;
+      });
+    }
+
     // Cascade delete in Firestore
     deleteDoc(doc(db, 'recipes', id)).catch((err) =>
       handleFirestoreError(err, OperationType.DELETE, `recipes/${id}`)
@@ -1623,6 +1677,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       })
       .catch(console.warn);
+
+    getDocs(query(collection(db, 'moderation_reports'), where('targetId', '==', id)))
+      .then((snap) => {
+        snap.docs.forEach((d) => {
+          if (d.data()?.targetType === 'recipe') {
+            deleteDoc(doc(db, 'moderation_reports', d.id)).catch(console.warn);
+          }
+        });
+      })
+      .catch(console.warn);
+
+    relatedReports.forEach((rep) => {
+      deleteDoc(doc(db, 'moderation_reports', rep.id)).catch(() => {});
+    });
 
     users
       .filter((u) => (u.wishlistRecipeIds || []).includes(id) || u.pinnedRecipeId === id)
@@ -2439,7 +2507,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               type: 'moderation',
             });
           }
+        } else {
+          // Recipe no longer exists: delete this report and any other report pointing to the deleted recipe
+          setReports((prev) => {
+            const next = prev.filter((r) => !(r.targetType === 'recipe' && r.targetId === report.targetId) && r.id !== reportId);
+            writeCache(STORAGE_KEYS.REPORTS_CACHE, next);
+            return next;
+          });
+          deleteDoc(doc(db, 'moderation_reports', reportId)).catch(() => {});
+          getDocs(query(collection(db, 'moderation_reports'), where('targetId', '==', report.targetId)))
+            .then((snap) => {
+              snap.docs.forEach((d) => {
+                if (d.data()?.targetType === 'recipe') {
+                  deleteDoc(doc(db, 'moderation_reports', d.id)).catch(() => {});
+                }
+              });
+            })
+            .catch(() => {});
         }
+
+        if (report.reporterId && report.reporterId !== currentUser.id) {
+          dispatchNotification({
+            userId: report.reporterId,
+            title: 'Resolución de tu denuncia',
+            message: `Tu denuncia sobre "${report.targetTitleOrName}" fue aprobada y la receta fue eliminada junto con sus denuncias asociadas.`,
+            type: 'moderation',
+          });
+        }
+        showToast('Receta y denuncias asociadas eliminadas de la plataforma.');
+        return;
       } else {
         setUsers((prev) => {
           const next = prev.map((u) => (u.id === report.targetId ? { ...u, isBanned: true } : u));
@@ -2543,6 +2639,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     showToast(`Debate "${title}" publicado exitosamente.`);
     return newId;
+  };
+
+  const deleteForumTopic = (topicId: string): boolean => {
+    if (!isAuthenticated) {
+      promptAuthRequired('Inicia sesión para eliminar publicaciones del foro.');
+      return false;
+    }
+    const target = forumTopics.find((t) => t.id === topicId);
+    if (!target) return false;
+
+    const canDelete =
+      currentUser.role === 'admin' || currentUser.role === 'editor' || target.authorId === currentUser.id;
+    if (!canDelete) {
+      showToast('No tienes permisos para eliminar este debate.', 'warning');
+      return false;
+    }
+
+    setForumTopics((prev) => {
+      const next = prev.filter((t) => t.id !== topicId);
+      writeCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, next);
+      return next;
+    });
+    setForumReplies((prev) => {
+      const next = prev.filter((r) => r.topicId !== topicId);
+      writeCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, next);
+      return next;
+    });
+
+    deleteDoc(doc(db, 'forum_topics', topicId)).catch((err) =>
+      handleFirestoreError(err, OperationType.DELETE, `forum_topics/${topicId}`)
+    );
+    getDocs(query(collection(db, 'forum_replies'), where('topicId', '==', topicId)))
+      .then((snap) => {
+        snap.docs.forEach((d) => {
+          deleteDoc(doc(db, 'forum_replies', d.id)).catch(console.warn);
+        });
+      })
+      .catch(console.warn);
+
+    showToast(`Debate "${target.title}" eliminado exitosamente.`);
+    return true;
   };
 
   const toggleForumTopicVote = (topicId: string, type: 'like' | 'dislike') => {
@@ -3008,6 +3145,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         forumTopics,
         forumReplies,
         createForumTopic,
+        deleteForumTopic,
         createForumReply,
         toggleForumTopicVote,
         toggleForumReplyLike,

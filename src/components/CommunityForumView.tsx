@@ -13,6 +13,7 @@ export const CommunityForumView: React.FC = () => {
     forumTopics,
     forumReplies,
     createForumTopic,
+    deleteForumTopic,
     createForumReply,
     toggleForumTopicVote,
     toggleForumReplyVote,
@@ -39,8 +40,10 @@ export const CommunityForumView: React.FC = () => {
   const [editingReplyId, setEditingReplyId] = useState<string | null>(null);
   const [editingReplyText, setEditingReplyText] = useState('');
 
-  // Saved topics state
+  // Saved topics & delete confirmation state
   const [savedTopicIds, setSavedTopicIds] = useState<string[]>([]);
+  const [topicToDelete, setTopicToDelete] = useState<ForumTopic | null>(null);
+  const [replyIdToDelete, setReplyIdToDelete] = useState<string | null>(null);
 
   const getTopicScore = (topic: ForumTopic): number => {
     const baseLikes = typeof topic.baseLikes === 'number'
@@ -348,6 +351,21 @@ export const CommunityForumView: React.FC = () => {
                           </span>
                           <span>Guardar</span>
                         </button>
+
+                        {isAuthenticated &&
+                          (activeTopic.authorId === currentUser.id ||
+                            currentUser.role === 'admin' ||
+                            currentUser.role === 'editor') && (
+                            <button
+                              type="button"
+                              onClick={() => setTopicToDelete(activeTopic)}
+                              title="Eliminar publicación del foro"
+                              className="px-3 py-1.5 rounded-xl transition-colors cursor-pointer text-xs flex items-center gap-1.5 text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 font-semibold"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Eliminar</span>
+                            </button>
+                          )}
                       </div>
                     );
                   })()}
@@ -461,11 +479,7 @@ export const CommunityForumView: React.FC = () => {
                                 <button
                                   type="button"
                                   title="Eliminar respuesta"
-                                  onClick={() => {
-                                    if (window.confirm('¿Deseas eliminar esta respuesta permanentemente?')) {
-                                      deleteForumReply(reply.id);
-                                    }
-                                  }}
+                                  onClick={() => setReplyIdToDelete(reply.id)}
                                   className="p-1 text-stone-400 hover:text-red-600 transition-colors cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -727,6 +741,23 @@ export const CommunityForumView: React.FC = () => {
                                 bookmark
                               </span>
                             </button>
+
+                            {isAuthenticated &&
+                              (topic.authorId === currentUser.id ||
+                                currentUser.role === 'admin' ||
+                                currentUser.role === 'editor') && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setTopicToDelete(topic);
+                                  }}
+                                  className="p-1.5 rounded-full text-stone-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                  title="Eliminar debate"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                           </div>
                         </div>
                       </div>
@@ -986,6 +1017,85 @@ export const CommunityForumView: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirmar eliminación de debate */}
+      {topicToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl border border-stone-200 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-red-100 text-red-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-stone-900">Eliminar publicación del foro</h3>
+                <p className="text-xs text-stone-500">Esta acción eliminará el debate y todas sus respuestas.</p>
+              </div>
+            </div>
+            <p className="text-xs sm:text-sm text-stone-700 bg-stone-50 p-3 rounded-xl border border-stone-200">
+              ¿Confirmas eliminar definitivamente <strong>&ldquo;{topicToDelete.title}&rdquo;</strong>?
+            </p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setTopicToDelete(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = topicToDelete.id;
+                  const deleted = deleteForumTopic(id);
+                  if (deleted && activeTopicId === id) {
+                    setActiveTopicId(null);
+                  }
+                  setTopicToDelete(null);
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer"
+              >
+                Eliminar definitivamente
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirmar eliminación de respuesta */}
+      {replyIdToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl border border-stone-200 space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-red-100 text-red-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-stone-900">Eliminar respuesta</h3>
+                <p className="text-xs text-stone-500">¿Deseas eliminar esta respuesta permanentemente?</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setReplyIdToDelete(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  deleteForumReply(replyIdToDelete);
+                  setReplyIdToDelete(null);
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer"
+              >
+                Eliminar respuesta
+              </button>
+            </div>
           </div>
         </div>
       )}
