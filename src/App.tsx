@@ -24,6 +24,7 @@ import { ConfirmDownloadRecipeModal } from './components/ConfirmDownloadRecipeMo
 import { ReportModal } from './components/ReportModal';
 import { PublicProfileModal } from './components/PublicProfileModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   SearchScope,
   evaluateRF16Match,
@@ -896,6 +897,7 @@ export default function App() {
   return (
     <AppProvider>
       <AppContent />
+      <OfflineIndicator />
     </AppProvider>
   );
 }
