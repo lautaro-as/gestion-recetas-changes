@@ -26,6 +26,7 @@ export interface UserProfile {
   username: string;
   email: string;
   password?: string;
+  passwordHash?: string | null;
   avatar: string;
   role: UserRole;
   bio: string;
@@ -211,3 +212,17 @@ export interface RecipeCollection {
   isPrivate: boolean;
   coverImage?: string;
 }
+
+export interface StoreInventoryItem {
+  id: string;
+  ingredientKey: string;
+  ingredientName: string;
+  storeName: string;
+  locationZone: string;
+  branchAddress: string;
+  unitPriceArs: number;
+  stockUnits: number;
+  stockLevel: 'alto' | 'medio' | 'bajo' | 'agotado';
+  updatedAt: string;
+}
+

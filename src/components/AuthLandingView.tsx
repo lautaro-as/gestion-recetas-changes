@@ -29,9 +29,7 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
   onBrowseAsGuest,
 }) => {
   const {
-    allUsers,
     loginUserWithPassword,
-    quickLoginAsUser,
     loginWithGoogle,
     registerNewUser,
     requestPasswordReset,
@@ -39,6 +37,7 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'login' | 'register'>(initialTab);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Login form state
   const [loginEmail, setLoginEmail] = useState('');
@@ -64,7 +63,7 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
 
   // Handle Login Submit
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
 
@@ -73,19 +72,19 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
       return;
     }
 
-    const result = loginUserWithPassword(loginEmail, loginPassword, remember30Days);
-    if (!result.success) {
-      setLoginError(result.message);
+    setIsSubmitting(true);
+    try {
+      const result = await loginUserWithPassword(loginEmail, loginPassword, remember30Days);
+      if (!result.success) {
+        setLoginError(result.message);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  // Handle Quick Login (Seeder Accounts)
-  const handleQuickLogin = (userId: string) => {
-    quickLoginAsUser(userId, remember30Days);
-  };
-
   // Handle Register Submit
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegError(null);
 
@@ -104,30 +103,37 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
       return;
     }
 
-    const result = registerNewUser({
-      firstName: regFirstName,
-      lastName: regLastName,
-      email: regEmail,
-      gender: regGender,
-      password: regPassword,
-    });
+    setIsSubmitting(true);
+    try {
+      const result = await registerNewUser({
+        firstName: regFirstName,
+        lastName: regLastName,
+        email: regEmail,
+        gender: regGender,
+        password: regPassword,
+      });
 
-    if (!result.success) {
-      setRegError(result.message);
+      if (!result.success) {
+        setRegError(result.message);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   // Handle Recovery Submit
-  const handleRecoverySubmit = (e: React.FormEvent) => {
+  const handleRecoverySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!recoveryEmail.trim()) return;
-    const res = requestPasswordReset(recoveryEmail);
-    setRecoveryMessage(res.message);
-    showToast(res.message);
+    setIsSubmitting(true);
+    try {
+      const res = await requestPasswordReset(recoveryEmail);
+      setRecoveryMessage(res.message);
+      showToast(res.message);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
-
-  // Preloaded seeder users
-  const seederUsers = allUsers.slice(0, 4);
 
   return (
     <div className="min-h-screen bg-[#FDFBF7] flex flex-col justify-between text-[#1B1C1C]">
@@ -242,7 +248,7 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
                     <input
                       type="email"
                       required
-                      placeholder="ejemplo@gusto.app"
+                      placeholder="tu-correo@ejemplo.com"
                       value={loginEmail}
                       onChange={(e) => setLoginEmail(e.target.value)}
                       className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-stone-300 bg-stone-50/50 text-sm focus:bg-white focus:ring-2 focus:ring-[#E09F3E] focus:outline-hidden transition-all"
@@ -301,9 +307,10 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
                 <div className="pt-2">
                   <button
                     type="submit"
-                    className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-[#835500] to-[#E09F3E] hover:from-[#5A3900] hover:to-[#C58529] text-white font-bold text-sm shadow-[0_4px_16px_rgba(131,85,0,0.25)] transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={isSubmitting}
+                    className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-[#835500] to-[#E09F3E] hover:from-[#5A3900] hover:to-[#C58529] disabled:opacity-60 text-white font-bold text-sm shadow-[0_4px_16px_rgba(131,85,0,0.25)] transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <span>Iniciar Sesión</span>
+                    <span>{isSubmitting ? 'Verificando credenciales...' : 'Iniciar Sesión'}</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -320,11 +327,20 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
 
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={async () => {
-                    const ok = await loginWithGoogle();
-                    if (!ok) setLoginError('No se pudo iniciar sesión con Google.');
+                    setLoginError(null);
+                    setIsSubmitting(true);
+                    try {
+                      const res = await loginWithGoogle();
+                      if (!res.success && res.message) {
+                        setLoginError(res.message);
+                      }
+                    } finally {
+                      setIsSubmitting(false);
+                    }
                   }}
-                  className="w-full py-3 px-4 rounded-2xl border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 font-semibold text-sm transition-all flex items-center justify-center gap-3 shadow-xs cursor-pointer hover:border-amber-300"
+                  className="w-full py-3 px-4 rounded-2xl border border-stone-200 bg-white hover:bg-stone-50 disabled:opacity-60 text-stone-700 font-semibold text-sm transition-all flex items-center justify-center gap-3 shadow-xs cursor-pointer hover:border-amber-300"
                 >
                   <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
                     <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
@@ -352,68 +368,49 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
               </div>
             </div>
 
-            {/* Right: Cuentas precargadas con Seeder (Al Costado) */}
-            <div className="lg:col-span-5 bg-[#FFF8F0] rounded-3xl p-6 sm:p-8 border border-[#E09F3E]/30 shadow-md">
-              <div className="mb-4">
+            {/* Right: Plataforma Culinaria (Editorial info card) */}
+            <div className="lg:col-span-5 bg-[#FFF8F0] rounded-3xl p-6 sm:p-8 border border-[#E09F3E]/30 shadow-md space-y-5">
+              <div>
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E09F3E]/15 text-[#835500] text-xs font-bold uppercase mb-2">
                   <Sparkles className="w-3.5 h-3.5 text-[#E09F3E]" />
-                  Acceso Rápido con Seeder
+                  Comunidad Gastronómica
                 </div>
                 <h3 className="text-xl font-bold text-stone-900 font-display">
-                  Cuentas Predeterminadas
+                  Tu recetario y cocina en la nube
                 </h3>
-                <p className="text-xs text-stone-600 mt-1 leading-relaxed">
-                  Haz clic en cualquiera de estos perfiles precargados para ingresar instantáneamente <strong>sin necesidad de contraseña</strong>:
+                <p className="text-xs text-stone-600 mt-1.5 leading-relaxed">
+                  Accede con tu correo registrado o con Google para sincronizar tus recetas, programar publicaciones, consultar stock en comercios locales y participar del foro.
                 </p>
               </div>
 
-              <div className="space-y-3">
-                {seederUsers.map((user) => {
-                  const roleBadge = (() => {
-                    switch (user.role) {
-                      case 'admin':
-                        return { label: 'Administrador', color: 'bg-rose-100 text-rose-800 border-rose-200' };
-                      case 'editor':
-                        return { label: 'Editora Gastronómica', color: 'bg-purple-100 text-purple-800 border-purple-200' };
-                      case 'premium':
-                        return { label: 'Chef Premium', color: 'bg-amber-100 text-amber-900 border-amber-200' };
-                      default:
-                        return { label: 'Usuario Estándar', color: 'bg-stone-100 text-stone-800 border-stone-200' };
-                    }
-                  })();
-
-                  return (
-                    <button
-                      key={user.id}
-                      type="button"
-                      onClick={() => handleQuickLogin(user.id)}
-                      className="w-full text-left p-3.5 rounded-2xl bg-white hover:bg-[#FFF2E0] border border-stone-200/80 hover:border-[#E09F3E] transition-all shadow-xs hover:shadow-md flex items-center justify-between gap-3 group cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={user.avatar}
-                          alt={user.name}
-                          className="w-11 h-11 rounded-full object-cover shrink-0 ring-2 ring-[#E09F3E]/30 group-hover:ring-[#835500]"
-                        />
-                        <div className="truncate">
-                          <div className="font-bold text-sm text-stone-900 group-hover:text-[#835500] truncate">
-                            {user.name}
-                          </div>
-                          <div className="text-[11px] text-stone-400 truncate">
-                            {user.email}
-                          </div>
-                          <span className={`inline-block mt-0.5 text-[10px] font-bold px-2 py-0.5 rounded-md border ${roleBadge.color}`}>
-                            {roleBadge.label}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="shrink-0 p-2 rounded-xl bg-stone-50 group-hover:bg-[#835500] text-stone-400 group-hover:text-white transition-all">
-                        <ArrowRight className="w-4 h-4" />
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="space-y-3 text-xs text-stone-700">
+                <div className="flex items-start gap-3 p-3 rounded-2xl bg-white border border-stone-200/80">
+                  <BookOpen className="w-4 h-4 text-[#835500] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold text-stone-900">Recetas & Programación</div>
+                    <p className="text-[11px] text-stone-500 mt-0.5">
+                      Guarda borradores, suma colaboradores y programa fecha y hora exacta de publicación.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3 p-3 rounded-2xl bg-white border border-stone-200/80">
+                  <Calendar className="w-4 h-4 text-[#835500] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold text-stone-900">Stock por Zona en Tiempo Real</div>
+                    <p className="text-[11px] text-stone-500 mt-0.5">
+                      Verifica disponibilidad y precios en pesos argentinos según tu ubicación actual.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3 p-3 rounded-2xl bg-white border border-stone-200/80">
+                  <Heart className="w-4 h-4 text-[#835500] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold text-stone-900">Perfiles Familiares & Feed</div>
+                    <p className="text-[11px] text-stone-500 mt-0.5">
+                      Adapta tus filtros dietéticos y sigue a tus cocineros preferidos.
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

@@ -23,7 +23,6 @@ interface PublicProfileModalProps {
   onClose: () => void;
   onOpenRecipeDetail: (recipe: Recipe) => void;
   onOpenReport: (type: 'recipe' | 'profile', id: string, title: string) => void;
-  onSwitchUser?: (userId: string) => void;
 }
 
 export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
@@ -31,7 +30,6 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
   onClose,
   onOpenRecipeDetail,
   onOpenReport,
-  onSwitchUser,
 }) => {
   const { currentUser, allUsers, recipes, followUserToggle } = useApp();
 
@@ -47,6 +45,10 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
   const userRecipes = recipes.filter(
     (r) => r.authorId === user.id && r.status === 'published'
   );
+  const totalLikes = userRecipes.reduce((acc, r) => acc + (r.likesCount || 0), 0);
+  const totalDislikes = userRecipes.reduce((acc, r) => acc + (r.dislikesCount || 0), 0);
+  const totalVotes = totalLikes + totalDislikes;
+  const avgScore = totalVotes > 0 ? ((totalLikes / totalVotes) * 5).toFixed(1) : '—';
 
   const getRoleBadge = (role: string) => {
     switch (role) {
@@ -200,19 +202,6 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
                   </span>
                 )}
 
-                {onSwitchUser && !isCurrentUser && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSwitchUser(user.id);
-                      onClose();
-                    }}
-                    className="w-full sm:w-auto px-4 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-amber-200 text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-[15px]">switch_account</span>
-                    <span>Probar como este usuario</span>
-                  </button>
-                )}
               </div>
             </div>
           </div>
@@ -248,7 +237,7 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
 
             <div className="text-center p-2">
               <div className="flex items-center justify-center gap-1">
-                <span className="text-2xl font-bold text-stone-900 leading-tight">4.9</span>
+                <span className="text-2xl font-bold text-stone-900 leading-tight">{avgScore}</span>
                 <span
                   className="material-symbols-outlined text-[#E09F3E] text-[20px]"
                   style={{ fontVariationSettings: "'FILL' 1" }}

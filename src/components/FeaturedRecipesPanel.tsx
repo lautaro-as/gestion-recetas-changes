@@ -13,6 +13,7 @@ export const FeaturedRecipesPanel: React.FC<FeaturedRecipesPanelProps> = ({
 }) => {
   const {
     currentUser,
+    allUsers,
     recipes,
     toggleLikeRecipe,
     toggleDislikeRecipe,
@@ -23,26 +24,58 @@ export const FeaturedRecipesPanel: React.FC<FeaturedRecipesPanelProps> = ({
   const [timeRange, setTimeRange] = useState<'day' | 'week' | 'month'>('week');
   const [filterMode, setFilterMode] = useState<'all' | 'votes' | 'certified' | 'lowCal'>('all');
 
-  let list = recipes.filter((r) => r.status === 'published');
+  const publishedRecipes = recipes.filter((r) => r.status === 'published');
+  const totalVotesCount = publishedRecipes.reduce(
+    (acc, r) => acc + (r.likesCount || 0) + (r.dislikesCount || 0),
+    0
+  );
 
-  if (timeRange === 'day') {
-    list = list.filter((r) => r.isFeaturedDay || r.likesCount > 100);
-  } else if (timeRange === 'week') {
-    list = list.filter((r) => r.isFeaturedWeek || r.likesCount > 80);
-  } else {
-    list = list.filter((r) => r.isFeaturedMonth || r.likesCount > 50);
+  const nowMs = Date.now();
+  const maxAgeMs =
+    timeRange === 'day'
+      ? 86400000
+      : timeRange === 'week'
+      ? 7 * 86400000
+      : 30 * 86400000;
+
+  let list = publishedRecipes.filter((r) => {
+    if (timeRange === 'day' && r.isFeaturedDay) return true;
+    if (timeRange === 'week' && r.isFeaturedWeek) return true;
+    if (timeRange === 'month' && r.isFeaturedMonth) return true;
+    const createdMs = new Date(r.createdAt).getTime();
+    if (Number.isNaN(createdMs)) return true;
+    return nowMs - createdMs <= maxAgeMs;
+  });
+
+  if (filterMode === 'certified') {
+    list = list.filter((r) => {
+      const author = allUsers.find((u) => u.id === r.authorId);
+      return author?.role === 'editor' || author?.role === 'admin' || author?.role === 'premium';
+    });
   }
 
-  // Filter mode
+  // Sort criteria
   if (filterMode === 'lowCal') {
     list = [...list].sort((a, b) => (a.nutrition?.calories ?? 0) - (b.nutrition?.calories ?? 0));
   } else {
-    list = [...list].sort((a, b) => b.likesCount - a.likesCount);
+    list = [...list].sort((a, b) => {
+      const scoreDiff =
+        (b.likesCount - b.dislikesCount) - (a.likesCount - a.dislikesCount);
+      if (scoreDiff !== 0) return scoreDiff;
+      return (b.likesCount || 0) - (a.likesCount || 0);
+    });
   }
 
+  const getPositiveScorePct = (recipe: Recipe): number | null => {
+    const total = (recipe.likesCount || 0) + (recipe.dislikesCount || 0);
+    if (total === 0) return null;
+    return Math.round(((recipe.likesCount || 0) / total) * 100);
+  };
+
   // Spotlight is the #1 ranked
-  const spotlightRecipe = list[0] || recipes[0];
+  const spotlightRecipe = list[0] || null;
   const podiumRecipes = list.slice(1);
+  const spotlightPct = spotlightRecipe ? getPositiveScorePct(spotlightRecipe) : null;
 
   return (
     <div className="w-full flex flex-col gap-8 pb-12">
@@ -83,7 +116,7 @@ export const FeaturedRecipesPanel: React.FC<FeaturedRecipesPanelProps> = ({
           </div>
           <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#1B1C1C]">
             <span className="w-2.5 h-2.5 rounded-full bg-[#E09F3E] animate-pulse"></span>
-            <span>14.8k votos emitidos hoy</span>
+            <span>{totalVotesCount.toLocaleString('es-AR')} votos emitidos</span>
           </div>
         </div>
       </div>
@@ -235,6 +268,30 @@ export const FeaturedRecipesPanel: React.FC<FeaturedRecipesPanelProps> = ({
         </div>
       </div>
 
+      {/* Empty State when no published recipes match period/criteria */}
+      {!spotlightRecipe && (
+        <div className="bg-white rounded-3xl p-10 sm:p-14 text-center border border-stone-200/80 shadow-xs space-y-3">
+          <div className="w-16 h-16 rounded-full bg-[#FFDDB9]/60 text-[#835500] flex items-center justify-center mx-auto">
+            <span className="material-symbols-outlined text-[34px]">military_tech</span>
+          </div>
+          <h2 className="font-display text-xl font-bold text-[#1B1C1C]">
+            Aún no hay recetas destacadas en este período
+          </h2>
+          <p className="text-xs sm:text-sm text-[#514536] max-w-md mx-auto leading-relaxed">
+            Sé el primero en publicar una creación culinaria y recibir votos de la comunidad para inaugurar el podio del {timeRange === 'day' ? 'día' : timeRange === 'week' ? 'semana' : 'mes'}.
+          </p>
+          {onCreateRecipe && (
+            <button
+              type="button"
+              onClick={onCreateRecipe}
+              className="mt-2 px-6 py-2.5 bg-[#E09F3E] hover:bg-[#835500] text-white rounded-full text-xs font-bold shadow-sm transition-colors cursor-pointer"
+            >
+              Publicar primera receta
+            </button>
+          )}
+        </div>
+      )}
+
       {/* SPOTLIGHT HERO / PODIUM WINNER (#1) */}
       {spotlightRecipe && (
         <div className="relative w-full rounded-3xl bg-white shadow-[0_4px_24px_-2px_rgba(197,130,38,0.12)] overflow-hidden border border-stone-200/50">
@@ -265,7 +322,7 @@ export const FeaturedRecipesPanel: React.FC<FeaturedRecipesPanelProps> = ({
                   >
                     trending_up
                   </span>
-                  Trending 98%
+                  {spotlightPct !== null ? `${spotlightPct}% Aprobación` : 'Destacada del período'}
                 </span>
               </div>
 
@@ -396,67 +453,70 @@ export const FeaturedRecipesPanel: React.FC<FeaturedRecipesPanelProps> = ({
       )}
 
       {/* SECTION TITLE & LEADERBOARD GRID */}
-      <div className="flex items-center justify-between pt-2">
-        <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-[#835500] text-[26px]">
-            military_tech
-          </span>
-          <h2 className="font-display text-xl sm:text-2xl text-[#1B1C1C] font-bold">
-            Top Clasificados de la Jornada
-          </h2>
-        </div>
-        <span className="text-xs text-[#514536] font-medium">Actualizado en vivo</span>
-      </div>
+      {podiumRecipes.length > 0 && (
+        <>
+          <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center gap-2">
+              <span className="material-symbols-outlined text-[#835500] text-[26px]">
+                military_tech
+              </span>
+              <h2 className="font-display text-xl sm:text-2xl text-[#1B1C1C] font-bold">
+                Top Clasificados de la Jornada
+              </h2>
+            </div>
+            <span className="text-xs text-[#514536] font-medium">Actualizado en vivo</span>
+          </div>
 
-      {/* 6-CARD RESPONSIVE GRID */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {podiumRecipes.map((recipe, index) => {
-          const rank = index + 2;
-          const totalTime = recipe.prepTimeMin + recipe.cookTimeMin;
-          const isInWish = (currentUser?.wishlistRecipeIds || []).includes(recipe.id);
+          {/* 6-CARD RESPONSIVE GRID */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {podiumRecipes.map((recipe, index) => {
+              const rank = index + 2;
+              const totalTime = recipe.prepTimeMin + recipe.cookTimeMin;
+              const isInWish = (currentUser?.wishlistRecipeIds || []).includes(recipe.id);
+              const scorePct = getPositiveScorePct(recipe);
 
-          return (
-            <article
-              key={recipe.id}
-              className="flex flex-col bg-white rounded-3xl shadow-[0_4px_20px_-2px_rgba(197,130,38,0.06)] overflow-hidden transition-all duration-300 hover:shadow-[0_12px_32px_-4px_rgba(197,130,38,0.12)] hover:-translate-y-1 border border-stone-200/50"
-            >
-              <div className="relative w-full aspect-[4/3] overflow-hidden bg-stone-100">
-                <img
-                  src={recipe.coverImage}
-                  alt={recipe.title}
-                  className="w-full h-full object-cover transition-transform duration-500 hover:scale-105 cursor-pointer"
-                  onClick={() => onOpenDetail(recipe)}
-                />
-                <div className="absolute top-3 left-3 flex items-center gap-2">
-                  <span className="px-3 py-1 bg-white/95 backdrop-blur-md text-[#1B1C1C] text-xs font-bold rounded-full shadow-sm flex items-center gap-1.5">
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full ${
-                        rank === 2 ? 'bg-[#E09F3E]' : rank === 3 ? 'bg-[#865300]' : 'bg-stone-400'
-                      }`}
-                    ></span>
-                    #{rank} del Podio
-                  </span>
-                  <span className="px-2.5 py-1 bg-stone-900/80 backdrop-blur-sm text-white text-[11px] font-semibold rounded-full">
-                    {95 - index * 3}% Score
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => toggleWishlist(recipe.id)}
-                  aria-label="Guardar en favoritos"
-                  className={`absolute top-3 right-3 w-8 h-8 rounded-full backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer ${
-                    isInWish ? 'bg-[#AB3333] text-white' : 'bg-white/80 text-[#1B1C1C] hover:text-[#AB3333]'
-                  }`}
+              return (
+                <article
+                  key={recipe.id}
+                  className="flex flex-col bg-white rounded-3xl shadow-[0_4px_20px_-2px_rgba(197,130,38,0.06)] overflow-hidden transition-all duration-300 hover:shadow-[0_12px_32px_-4px_rgba(197,130,38,0.12)] hover:-translate-y-1 border border-stone-200/50"
                 >
-                  <span
-                    className="material-symbols-outlined text-[18px]"
-                    style={isInWish ? { fontVariationSettings: "'FILL' 1" } : {}}
-                  >
-                    bookmark
-                  </span>
-                </button>
-              </div>
+                  <div className="relative w-full aspect-[4/3] overflow-hidden bg-stone-100">
+                    <img
+                      src={recipe.coverImage}
+                      alt={recipe.title}
+                      className="w-full h-full object-cover transition-transform duration-500 hover:scale-105 cursor-pointer"
+                      onClick={() => onOpenDetail(recipe)}
+                    />
+                    <div className="absolute top-3 left-3 flex items-center gap-2">
+                      <span className="px-3 py-1 bg-white/95 backdrop-blur-md text-[#1B1C1C] text-xs font-bold rounded-full shadow-sm flex items-center gap-1.5">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full ${
+                            rank === 2 ? 'bg-[#E09F3E]' : rank === 3 ? 'bg-[#865300]' : 'bg-stone-400'
+                          }`}
+                        ></span>
+                        #{rank} del Podio
+                      </span>
+                      <span className="px-2.5 py-1 bg-stone-900/80 backdrop-blur-sm text-white text-[11px] font-semibold rounded-full">
+                        {scorePct !== null ? `${scorePct}% Positivo` : 'Receta Nueva'}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleWishlist(recipe.id)}
+                      aria-label="Guardar en favoritos"
+                      className={`absolute top-3 right-3 w-8 h-8 rounded-full backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer ${
+                        isInWish ? 'bg-[#AB3333] text-white' : 'bg-white/80 text-[#1B1C1C] hover:text-[#AB3333]'
+                      }`}
+                    >
+                      <span
+                        className="material-symbols-outlined text-[18px]"
+                        style={isInWish ? { fontVariationSettings: "'FILL' 1" } : {}}
+                      >
+                        bookmark
+                      </span>
+                    </button>
+                  </div>
 
               <div className="p-5 flex-1 flex flex-col justify-between">
                 <div>
@@ -562,6 +622,8 @@ export const FeaturedRecipesPanel: React.FC<FeaturedRecipesPanelProps> = ({
           );
         })}
       </div>
+        </>
+      )}
 
       {/* Community Callout Banner */}
       <div className="w-full bg-gradient-to-r from-[#FFDDB9] via-[#FFDDB4] to-[#FFDDB9] rounded-3xl p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6 shadow-sm border border-amber-200/60 mt-4">

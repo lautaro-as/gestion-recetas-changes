@@ -1,11 +1,12 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Recipe, UserProfile, DietaryTag, SubProfile } from '../types';
 import { RecipeCard } from './RecipeCard';
 import { ScrollableFilterBar } from './ScrollableFilterBar';
 import { ConfirmDeleteRecipeModal } from './ConfirmDeleteRecipeModal';
-import { Trash2, Camera, Upload } from 'lucide-react';
+import { Trash2, Camera, MapPin } from 'lucide-react';
 import { resizeImageToThumbnail } from '../utils/imageUtils';
+import { ARGENTINA_ZONES, normalizeZone } from '../utils/storeInventoryUtils';
 
 interface UserProfileViewProps {
   onOpenDetail: (recipe: Recipe) => void;
@@ -29,17 +30,17 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     deleteRecipe,
     collections,
     createCollection,
-    exportCollectionPackage,
     exportWeeklyPlannerPdf,
     exportRecipePackagePdf,
     exportRecipePdf,
     getFamousWeeklyRecipes,
-    switchUserRole,
+    updateUserRole,
     updateUserProfile,
+    updateUserLocation,
     addSubProfile,
+    deleteSubProfile,
     switchActiveSubProfile,
     followUserToggle,
-    selectSpecificUser,
     publishScheduledNow,
     togglePinRecipe,
     logoutUser,
@@ -61,6 +62,14 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const [name, setName] = useState(currentUser.name);
   const [bio, setBio] = useState(currentUser.bio);
   const [specialtiesText, setSpecialtiesText] = useState((currentUser.specialties || []).join(', '));
+  const [location, setLocation] = useState(() => normalizeZone(currentUser.location));
+
+  useEffect(() => {
+    setName(currentUser.name);
+    setBio(currentUser.bio);
+    setSpecialtiesText((currentUser.specialties || []).join(', '));
+    setLocation(normalizeZone(currentUser.location));
+  }, [currentUser.id, currentUser.name, currentUser.bio, currentUser.specialties, currentUser.location]);
 
   // Trigger file explorer when avatar is clicked
   const handleAvatarClick = () => {
@@ -134,23 +143,27 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const handleProfileSave = (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const normalizedLoc = normalizeZone(location);
       updateUserProfile({
         name: name.trim() || currentUser.name,
         bio: bio.trim(),
         avatar: avatarPreview || currentUser.avatar,
+        location: normalizedLoc,
         specialties: specialtiesText
           .split(',')
           .map((s) => s.trim())
           .filter((s) => s.length > 0),
       });
+      updateUserLocation(normalizedLoc);
       setAvatarPreview(null);
       setIsEditingProfile(false);
-      showToast('Perfil actualizado correctamente');
     } catch (err) {
       console.error('Error al guardar cambios de perfil:', err);
       showToast('No se pudieron guardar todos los cambios del perfil.');
     }
   };
+
+  const maxSubprofiles = currentUser.role === 'usuario' ? 1 : 10;
 
   const handleAddSubProfileSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,7 +172,6 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     setSubName('');
     setSubDiet([]);
     setShowAddSubProfile(false);
-    showToast(`Subperfil ${subName} creado exitosamente`);
   };
 
   const handleCreateCollectionSubmit = (e: React.FormEvent) => {
@@ -250,7 +262,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                 <span className="material-symbols-outlined text-[#835500] text-[18px]">
                   location_on
                 </span>
-                <span>{currentUser.location || 'Madrid, España'}</span>
+                <span>{normalizeZone(currentUser.location)}</span>
                 <span className="w-1 h-1 rounded-full bg-stone-300 mx-1"></span>
                 <span className="text-[#865300]">@{currentUser.username}</span>
               </div>
@@ -299,7 +311,17 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                 </div>
                 <div className="flex flex-col">
                   <div className="flex items-center gap-1">
-                    <span className="text-lg font-bold text-[#1B1C1C]">4.9</span>
+                    <span className="text-lg font-bold text-[#1B1C1C]">
+                      {(() => {
+                        const totalVotes = myCreated.reduce(
+                          (acc, r) => acc + (r.likesCount || 0) + (r.dislikesCount || 0),
+                          0
+                        );
+                        if (totalVotes === 0) return '—';
+                        const positiveVotes = myCreated.reduce((acc, r) => acc + (r.likesCount || 0), 0);
+                        return ((positiveVotes / totalVotes) * 5).toFixed(1);
+                      })()}
+                    </span>
                     <span
                       className="material-symbols-outlined text-[#E09F3E] text-[18px]"
                       style={{ fontVariationSettings: "'FILL' 1" }}
@@ -340,12 +362,12 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
 
             {/* Subprofiles dropdown button */}
             <div className="bg-[#F6F3F2] p-3 rounded-2xl border border-stone-200/60 space-y-2 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-[#1B1C1C] flex items-center gap-1">
                   <span className="material-symbols-outlined text-[16px] text-[#835500]">
                     group
                   </span>
-                  Subperfiles
+                  Subperfiles ({currentUser.subprofiles?.length || 0}/{maxSubprofiles})
                 </span>
                 <button
                   type="button"
@@ -370,18 +392,27 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   Principal: {currentUser.name}
                 </button>
                 {currentUser.subprofiles?.map((sp: SubProfile) => (
-                  <button
-                    key={sp.id}
-                    type="button"
-                    onClick={() => switchActiveSubProfile(sp.id)}
-                    className={`w-full text-left px-2.5 py-1 rounded-xl transition-colors cursor-pointer ${
-                      currentUser.activeSubProfileId === sp.id
-                        ? 'bg-[#FFDDB9] text-[#2B1700] font-bold'
-                        : 'hover:bg-white text-stone-700'
-                    }`}
-                  >
-                    {sp.name} ({sp.relation}) - {sp.dietaryRestrictions.join(', ') || 'Sin restricción'}
-                  </button>
+                  <div key={sp.id} className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => switchActiveSubProfile(sp.id)}
+                      className={`flex-1 text-left px-2.5 py-1 rounded-xl transition-colors cursor-pointer truncate ${
+                        currentUser.activeSubProfileId === sp.id
+                          ? 'bg-[#FFDDB9] text-[#2B1700] font-bold'
+                          : 'hover:bg-white text-stone-700'
+                      }`}
+                    >
+                      {sp.name} ({sp.relation}) - {sp.dietaryRestrictions.join(', ') || 'Sin restricción'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteSubProfile(sp.id)}
+                      className="p-1 text-stone-400 hover:text-rose-600 rounded-lg cursor-pointer shrink-0"
+                      title="Eliminar subperfil"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 ))}
               </div>
             </div>
@@ -428,6 +459,21 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   onChange={(e) => setSpecialtiesText(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl bg-[#F3F3F3] text-xs focus:ring-2 focus:ring-[#E09F3E] outline-none"
                 />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-stone-700 mb-1 flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-[#835500]" />
+                  <span>Zona / Ubicación (para verificar stock y precios en tiendas)</span>
+                </label>
+                <select
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#F3F3F3] text-xs font-semibold text-stone-800 focus:ring-2 focus:ring-[#E09F3E] outline-none cursor-pointer"
+                >
+                  {ARGENTINA_ZONES.map((z) => (
+                    <option key={z} value={z}>{z}</option>
+                  ))}
+                </select>
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-stone-700 mb-1">Biografía</label>
@@ -1139,7 +1185,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    switchUserRole('premium');
+                    updateUserRole(currentUser.id, 'premium');
                     showToast('⭐ ¡Membresía Premium activada! Ahora puedes descargar el Planificador Semanal y Paquetes en PDF.');
                   }}
                   className="px-5 py-3 rounded-full bg-[#835500] hover:bg-[#664200] text-white text-xs sm:text-sm font-bold shadow-md hover:shadow-lg transition-all flex items-center gap-2 cursor-pointer shrink-0"
@@ -1257,7 +1303,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                 <div className="bg-[#FAF8F5] p-3 rounded-2xl border border-stone-200/50 space-y-1.5 text-xs text-stone-700">
                   <div className="flex items-center gap-1.5 font-semibold text-[#835500]">
                     <span className="material-symbols-outlined text-[16px]">stars</span>
-                    <span>Selección de recetas con más de 100+ votos en Gusto</span>
+                    <span>Recopilación de las recetas mejor valoradas de la comunidad</span>
                   </div>
                   <div className="flex items-center gap-1.5 text-stone-600 text-[11px]">
                     <span className="material-symbols-outlined text-[15px]">done</span>

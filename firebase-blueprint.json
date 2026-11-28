@@ -12,7 +12,8 @@
         "gender": { "type": "string", "maxLength": 20 },
         "username": { "type": "string", "maxLength": 50 },
         "email": { "type": "string", "format": "email", "maxLength": 150 },
-        "avatar": { "type": "string", "maxLength": 1000 },
+        "passwordHash": { "type": "string", "maxLength": 256 },
+        "avatar": { "type": "string", "maxLength": 1000000 },
         "role": { "type": "string", "enum": ["usuario", "premium", "editor", "admin"] },
         "bio": { "type": "string", "maxLength": 1000 },
         "specialties": { "type": "array" },
@@ -37,10 +38,10 @@
         "id": { "type": "string", "maxLength": 128 },
         "title": { "type": "string", "maxLength": 200 },
         "description": { "type": "string", "maxLength": 3000 },
-        "coverImage": { "type": "string", "maxLength": 1000 },
+        "coverImage": { "type": "string", "maxLength": 1000000 },
         "authorId": { "type": "string", "maxLength": 128 },
         "authorName": { "type": "string", "maxLength": 100 },
-        "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "authorAvatar": { "type": "string", "maxLength": 1000000 },
         "coAuthors": { "type": "array" },
         "status": { "type": "string", "enum": ["published", "draft", "scheduled", "archived"] },
         "scheduledPublishDate": { "type": "string" },
@@ -76,7 +77,7 @@
         "recipeId": { "type": "string", "maxLength": 128 },
         "authorId": { "type": "string", "maxLength": 128 },
         "authorName": { "type": "string", "maxLength": 100 },
-        "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "authorAvatar": { "type": "string", "maxLength": 1000000 },
         "content": { "type": "string", "maxLength": 2000 },
         "createdAt": { "type": "string" },
         "likesCount": { "type": "number" },
@@ -99,7 +100,7 @@
         "content": { "type": "string", "maxLength": 5000 },
         "authorId": { "type": "string", "maxLength": 128 },
         "authorName": { "type": "string", "maxLength": 100 },
-        "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "authorAvatar": { "type": "string", "maxLength": 1000000 },
         "authorRole": { "type": "string", "enum": ["usuario", "premium", "editor", "admin"] },
         "category": { "type": "string", "maxLength": 50 },
         "tags": { "type": "array" },
@@ -128,7 +129,7 @@
         "topicId": { "type": "string", "maxLength": 128 },
         "authorId": { "type": "string", "maxLength": 128 },
         "authorName": { "type": "string", "maxLength": 100 },
-        "authorAvatar": { "type": "string", "maxLength": 1000 },
+        "authorAvatar": { "type": "string", "maxLength": 1000000 },
         "authorRole": { "type": "string", "enum": ["usuario", "premium", "editor", "admin"] },
         "content": { "type": "string", "maxLength": 3000 },
         "likesCount": { "type": "number" },
@@ -146,13 +147,13 @@
         "id": { "type": "string", "maxLength": 128 },
         "targetType": { "type": "string", "enum": ["recipe", "profile"] },
         "targetId": { "type": "string", "maxLength": 128 },
-        "titleOrName": { "type": "string", "maxLength": 200 },
+        "targetTitleOrName": { "type": "string", "maxLength": 200 },
+        "targetAuthorOrOwner": { "type": "string", "maxLength": 200 },
         "reporterId": { "type": "string", "maxLength": 128 },
         "reporterName": { "type": "string", "maxLength": 100 },
         "reason": { "type": "string", "maxLength": 100 },
         "details": { "type": "string", "maxLength": 2000 },
-        "status": { "type": "string", "enum": ["pending", "reviewed", "resolved"] },
-        "resolution": { "type": "string", "maxLength": 50 },
+        "status": { "type": "string", "enum": ["pending", "resolved_removed", "dismissed"] },
         "createdAt": { "type": "string" },
         "resolvedAt": { "type": "string" }
       },
@@ -189,6 +190,24 @@
         "createdAt": { "type": "string" }
       },
       "required": ["id", "userId", "title", "message"]
+    },
+    "StoreInventoryItem": {
+      "title": "StoreInventoryItem",
+      "description": "Disponibilidad y precio en tiempo real de ingredientes por tienda y zona",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ingredientKey": { "type": "string", "maxLength": 100 },
+        "ingredientName": { "type": "string", "maxLength": 150 },
+        "storeName": { "type": "string", "maxLength": 100 },
+        "locationZone": { "type": "string", "maxLength": 100 },
+        "branchAddress": { "type": "string", "maxLength": 200 },
+        "unitPriceArs": { "type": "number" },
+        "stockUnits": { "type": "number" },
+        "stockLevel": { "type": "string", "enum": ["alto", "medio", "bajo", "agotado"] },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "ingredientKey", "storeName", "locationZone", "stockUnits"]
     }
   },
   "firestore": {
@@ -223,6 +242,10 @@
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AppNotification" },
       "description": "Colección de notificaciones para usuarios"
+    },
+    "/store_inventory/{inventoryId}": {
+      "schema": { "$ref": "#/entities/StoreInventoryItem" },
+      "description": "Inventario en tiempo real de ingredientes por zona y supermercado"
     }
   }
 }

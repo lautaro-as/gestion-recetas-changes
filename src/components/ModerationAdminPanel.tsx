@@ -34,7 +34,6 @@ export const ModerationAdminPanel: React.FC<ModerationAdminPanelProps> = ({ onOp
     allUsers,
     updateUserRole,
     recipes,
-    selectSpecificUser,
     showToast,
   } = useApp();
 
@@ -55,20 +54,8 @@ export const ModerationAdminPanel: React.FC<ModerationAdminPanelProps> = ({ onOp
         </div>
         <h2 className="font-bold text-stone-900 text-xl font-display">Acceso Restringido</h2>
         <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-          El panel de moderación está reservado exclusivamente para cuentas de moderación con rol de <strong>Administrador</strong>.
+          El panel de moderación está reservado exclusivamente para cuentas con rol de <strong>Administrador</strong>.
         </p>
-        <p className="text-xs text-stone-400">
-          Puedes cambiar rápidamente a la cuenta de Administrador para evaluar las denuncias:
-        </p>
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={() => selectSpecificUser('user-ignacio')}
-            className="w-full sm:w-auto px-5 py-2.5 bg-[#835500] hover:bg-[#5a3900] text-white rounded-full text-xs font-bold transition-colors cursor-pointer"
-          >
-            Acceder como Ignacio (Admin)
-          </button>
-        </div>
       </div>
     );
   }

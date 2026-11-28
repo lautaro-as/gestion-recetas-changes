@@ -582,7 +582,37 @@ export const CommunityForumView: React.FC = () => {
           ) : (
             // Feed of Horizontal Cards
             <>
-              {filteredTopics.map((topic, index) => {
+              {filteredTopics.length === 0 ? (
+                <div className="bg-white rounded-3xl p-10 text-center border border-stone-200/70 shadow-xs space-y-3">
+                  <span className="material-symbols-outlined text-[44px] text-stone-300 block mx-auto">
+                    forum
+                  </span>
+                  <h3 className="font-bold text-stone-800 text-base">
+                    {forumTopics.length === 0
+                      ? 'Aún no hay debates en el foro'
+                      : 'No hay debates que coincidan con tu búsqueda'}
+                  </h3>
+                  <p className="text-xs text-stone-500 max-w-md mx-auto">
+                    {forumTopics.length === 0
+                      ? 'Inicia el primer tema culinario para compartir consejos, dudas y secretos con la comunidad.'
+                      : 'Prueba seleccionando otra categoría o limpiando el buscador.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isAuthenticated) {
+                        promptAuthRequired('Debes iniciar sesión para publicar un debate.');
+                        return;
+                      }
+                      setIsCreatingTopic(true);
+                    }}
+                    className="mt-2 px-5 py-2 bg-[#E09F3E] hover:bg-[#835500] text-white rounded-full text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Iniciar primer debate
+                  </button>
+                </div>
+              ) : (
+                filteredTopics.map((topic, index) => {
                 const isLiked = (topic.likedUserIds || []).includes(currentUser.id);
                 const topicScore = getTopicScore(topic);
                 const isSaved = savedTopicIds.includes(topic.id);
@@ -703,7 +733,8 @@ export const CommunityForumView: React.FC = () => {
                     </div>
                   </article>
                 );
-              })}
+                })
+              )}
             </>
           )}
         </div>
@@ -725,44 +756,46 @@ export const CommunityForumView: React.FC = () => {
             </div>
 
             <div className="flex flex-col divide-y divide-gray-100 text-xs">
-              <div className="py-2.5">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-bold text-[#865300]">#MasaMadre</span>
-                  <span className="text-gray-400 text-[10px]">1.4k posts</span>
-                </div>
-                <h4 className="font-semibold text-stone-900 leading-snug">
-                  ¿Miga abierta o cerrada? La gran controversia del alveolado
-                </h4>
-                <p className="text-stone-500 mt-0.5 line-clamp-1">
-                  Técnicas de autólisis vs fermentación en bloque.
-                </p>
-              </div>
+              {(() => {
+                const trendingTopics = [...forumTopics]
+                  .sort((a, b) => (getTopicScore(b) + (b.repliesCount || 0)) - (getTopicScore(a) + (a.repliesCount || 0)))
+                  .slice(0, 3);
 
-              <div className="py-2.5">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-bold text-[#865300]">#SousVide</span>
-                  <span className="text-gray-400 text-[10px]">892 posts</span>
-                </div>
-                <h4 className="font-semibold text-stone-900 leading-snug">
-                  Puntos de cocción exacta en carnes magras
-                </h4>
-                <p className="text-stone-500 mt-0.5 line-clamp-1">
-                  Sellado final con mantequilla avellanada y hierbas.
-                </p>
-              </div>
+                if (trendingTopics.length === 0) {
+                  return (
+                    <p className="py-4 text-center text-stone-400 text-xs">
+                      Aún no hay temas en tendencia. ¡Inicia el primer debate!
+                    </p>
+                  );
+                }
 
-              <div className="py-2.5">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-bold text-[#865300]">#CocinaItaliana</span>
-                  <span className="text-gray-400 text-[10px]">745 posts</span>
-                </div>
-                <h4 className="font-semibold text-stone-900 leading-snug">
-                  Harina tipo 00 vs sémola de trigo duro
-                </h4>
-                <p className="text-stone-500 mt-0.5 line-clamp-1">
-                  Estructura de gluten y elasticidad en pastas caseras.
-                </p>
-              </div>
+                return trendingTopics.map((topic) => {
+                  const repliesCount = forumReplies.filter((r) => r.topicId === topic.id).length;
+                  const score = getTopicScore(topic);
+                  const mainTag = topic.tags?.[0] || topic.category;
+                  return (
+                    <button
+                      key={topic.id}
+                      type="button"
+                      onClick={() => setActiveTopicId(topic.id)}
+                      className="py-2.5 text-left hover:bg-amber-50/40 rounded-xl px-1.5 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-bold text-[#865300]">#{mainTag}</span>
+                        <span className="text-gray-400 text-[10px]">
+                          {repliesCount} resp. • {score} votos
+                        </span>
+                      </div>
+                      <h4 className="font-semibold text-stone-900 leading-snug line-clamp-1">
+                        {topic.title}
+                      </h4>
+                      <p className="text-stone-500 mt-0.5 line-clamp-1">
+                        {topic.content}
+                      </p>
+                    </button>
+                  );
+                });
+              })()}
             </div>
           </div>
 
@@ -781,52 +814,61 @@ export const CommunityForumView: React.FC = () => {
             </div>
 
             <div className="flex flex-col gap-3.5">
-              {allUsers.slice(0, 3).map((chef, idx) => {
-                const isFollowing = (currentUser.followingUserIds || []).includes(chef.id);
+              {allUsers.length === 0 ? (
+                <p className="py-3 text-center text-stone-400 text-xs">
+                  Aún no hay cocineros registrados en la comunidad.
+                </p>
+              ) : (
+                [...allUsers]
+                  .sort((a, b) => (b.followersCount || 0) - (a.followersCount || 0))
+                  .slice(0, 3)
+                  .map((chef, idx) => {
+                    const isFollowing = (currentUser.followingUserIds || []).includes(chef.id);
 
-                return (
-                  <div key={chef.id} className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="relative shrink-0">
-                        <img
-                          src={chef.avatar}
-                          alt={chef.name}
-                          className="w-10 h-10 rounded-full object-cover ring-2 ring-[#E09F3E]"
-                        />
-                        <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-[#E09F3E] text-white text-[10px] flex items-center justify-center font-bold">
-                          {idx + 1}
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <h4 className="text-xs font-bold text-[#000000] truncate">{chef.name}</h4>
-                        <p className="text-[11px] text-[#865300] truncate">
-                          {chef.specialties[0] || 'Maestro Culinario'}
-                        </p>
-                      </div>
-                    </div>
+                    return (
+                      <div key={chef.id} className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="relative shrink-0">
+                            <img
+                              src={chef.avatar}
+                              alt={chef.name}
+                              className="w-10 h-10 rounded-full object-cover ring-2 ring-[#E09F3E]"
+                            />
+                            <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-[#E09F3E] text-white text-[10px] flex items-center justify-center font-bold">
+                              {idx + 1}
+                            </span>
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="text-xs font-bold text-[#000000] truncate">{chef.name}</h4>
+                            <p className="text-[11px] text-[#865300] truncate">
+                              {chef.specialties?.[0] || 'Maestro Culinario'}
+                            </p>
+                          </div>
+                        </div>
 
-                    {chef.id !== currentUser.id && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!isAuthenticated) {
-                            promptAuthRequired('Debes iniciar sesión para seguir a otros cocineros.');
-                            return;
-                          }
-                          followUserToggle(chef.id);
-                        }}
-                        className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-                          isFollowing
-                            ? 'bg-[#FFDDB9] text-[#2B1700] border-transparent'
-                            : 'border border-gray-300 text-[#333333] hover:bg-[#E09F3E] hover:text-white hover:border-transparent'
-                        }`}
-                      >
-                        {isFollowing ? 'Siguiendo' : 'Seguir'}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+                        {chef.id !== currentUser.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!isAuthenticated) {
+                                promptAuthRequired('Debes iniciar sesión para seguir a otros cocineros.');
+                                return;
+                              }
+                              followUserToggle(chef.id);
+                            }}
+                            className={`shrink-0 px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                              isFollowing
+                                ? 'bg-[#FFDDB9] text-[#2B1700] border-transparent'
+                                : 'border border-gray-300 text-[#333333] hover:bg-[#E09F3E] hover:text-white hover:border-transparent'
+                            }`}
+                          >
+                            {isFollowing ? 'Siguiendo' : 'Seguir'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+              )}
             </div>
           </div>
 

@@ -51,7 +51,6 @@ function AppContent() {
     currentUser,
     isAuthenticated,
     allUsers,
-    selectSpecificUser,
     followUserToggle,
     printableRecipe,
     setPrintableRecipe,
@@ -63,8 +62,6 @@ function AppContent() {
     promptAuthRequired,
     authPromptTrigger,
   } = useApp();
-
-  const isStaff = currentUser.role === 'admin' || currentUser.role === 'editor';
 
   // Navigation view: 'explorar' | 'destacadas' | 'foro' | 'comparar' | 'perfil' | 'moderacion'
   const [activeView, setActiveView] = useState<string>('explorar');
@@ -92,7 +89,8 @@ function AppContent() {
     }
   }, [isAuthenticated, activeView]);
 
-  // RF-16: Search & Filter State
+  // RF-16 & RF-19: Search, Feed Mode & Filter State
+  const [feedMode, setFeedMode] = useState<'all' | 'following'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchScope>('todo');
   const [selectedSpecificIngredients, setSelectedSpecificIngredients] = useState<string[]>([]);
@@ -103,10 +101,16 @@ function AppContent() {
   const [sortBy, setSortBy] = useState<'popular' | 'recent' | 'time' | 'calories'>('popular');
   const [currentPage, setCurrentPage] = useState(1);
 
-  // Reset pagination to page 1 when filters, search, or sort change
+  React.useEffect(() => {
+    if (!isAuthenticated && feedMode === 'following') {
+      setFeedMode('all');
+    }
+  }, [isAuthenticated, feedMode]);
+
+  // Reset pagination to page 1 when filters, search, feed mode, or sort change
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, searchScope, selectedSpecificIngredients, selectedCategory, selectedTags, selectedDifficulty, maxTime, sortBy]);
+  }, [feedMode, searchQuery, searchScope, selectedSpecificIngredients, selectedCategory, selectedTags, selectedDifficulty, maxTime, sortBy]);
 
   // Modals state
   const [selectedRecipeDetail, setSelectedRecipeDetail] = useState<Recipe | null>(null);
@@ -172,9 +176,16 @@ function AppContent() {
   const filteredRecipesWithMeta = useMemo(() => {
     const list = recipes
       .filter((recipe) => {
-        // If exploring, hide drafts unless current user is author
-        if (recipe.status === 'draft' && recipe.authorId !== currentUser.id) {
+        // Explore shows only published recipes; drafts and scheduled recipes live in Mi Perfil
+        if (recipe.status !== 'published') {
           return false;
+        }
+
+        // RF-19: Feed personalizado de perfiles seguidos
+        if (isAuthenticated && feedMode === 'following') {
+          if (!(currentUser.followingUserIds || []).includes(recipe.authorId)) {
+            return false;
+          }
         }
 
         // RF-16: Búsqueda por palabras clave, ingredientes específicos, título o categoría general
@@ -259,6 +270,8 @@ function AppContent() {
     maxTime,
     sortBy,
     currentUser,
+    isAuthenticated,
+    feedMode,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRecipesWithMeta.length / EXPLORE_ITEMS_PER_PAGE));
@@ -395,11 +408,44 @@ function AppContent() {
                   <span className="material-symbols-outlined text-[24px]">soup_kitchen</span>
                 </div>
                 <div>
-                  <span className="block text-xl font-bold text-[#000000] leading-none">2,840+</span>
-                  <span className="text-xs text-[#333333]">Recetas verificadas</span>
+                  <span className="block text-xl font-bold text-[#000000] leading-none">
+                    {recipes.filter((r) => r.status === 'published').length}
+                  </span>
+                  <span className="text-xs text-[#333333]">Recetas publicadas</span>
                 </div>
               </div>
             </div>
+
+            {/* RF-19: Feed Switcher (Todo vs Siguiendo) */}
+            {isAuthenticated && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFeedMode('all')}
+                  className={`px-4 py-2 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                    feedMode === 'all'
+                      ? 'bg-[#E09F3E] text-white shadow-xs'
+                      : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-50'
+                  }`}
+                >
+                  Todas las recetas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFeedMode('following')}
+                  className={`px-4 py-2 rounded-full text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    feedMode === 'following'
+                      ? 'bg-[#835500] text-white shadow-xs'
+                      : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-50'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]">group</span>
+                  <span>
+                    De chefs que sigues ({currentUser.followingUserIds?.length || 0})
+                  </span>
+                </button>
+              </div>
+            )}
 
             {/* Filter Bar */}
             <RecipeFilterBar
@@ -548,23 +594,49 @@ function AppContent() {
 
               {filteredRecipesWithMeta.length === 0 ? (
                 <div className="bg-white rounded-3xl p-12 text-center border border-stone-200/90 space-y-3">
-                  <span className="material-symbols-outlined text-[48px] text-stone-300">search_off</span>
+                  <span className="material-symbols-outlined text-[48px] text-stone-300">
+                    {feedMode === 'following' ? 'group' : 'search_off'}
+                  </span>
                   <h3 className="font-bold text-stone-800 text-base">
-                    {searchQuery.trim() || selectedSpecificIngredients.length > 0
-                      ? `No se encontraron recetas con el criterio actual`
+                    {feedMode === 'following'
+                      ? 'Aún no hay recetas en tu feed de seguidos'
+                      : searchQuery.trim() || selectedSpecificIngredients.length > 0
+                      ? 'No se encontraron recetas con el criterio actual'
+                      : recipes.filter((r) => r.status === 'published').length === 0
+                      ? 'Todavía no hay recetas publicadas'
                       : 'No se encontraron recetas con los filtros seleccionados'}
                   </h3>
                   <p className="text-xs text-stone-500 max-w-md mx-auto">
-                    {searchQuery.trim() || selectedSpecificIngredients.length > 0
-                      ? 'Prueba cambiando el alcance de búsqueda (Todo, Título, Ingredientes, Palabras clave, Categoría), quitando ingredientes específicos o buscando usuarios por alias (@mateochef, @lucianutri).'
+                    {feedMode === 'following'
+                      ? 'Sigue a otros cocineros desde sus recetas o el buscador de perfiles para ver sus novedades aquí.'
+                      : searchQuery.trim() || selectedSpecificIngredients.length > 0
+                      ? 'Prueba cambiando el alcance de búsqueda (Todo, Título, Ingredientes, Palabras clave, Categoría), quitando ingredientes específicos o buscando usuarios por alias (@usuario).'
+                      : recipes.filter((r) => r.status === 'published').length === 0
+                      ? 'Crea y publica la primera receta de la comunidad para empezar.'
                       : 'Prueba ajustando los filtros dietéticos, ampliando el tiempo de cocción o limpiando los filtros.'}
                   </p>
-                  <button
-                    onClick={handleClearFilters}
-                    className="mt-2 px-5 py-2 bg-[#E09F3E] text-white rounded-full text-xs font-bold transition-colors cursor-pointer"
-                  >
-                    Limpiar todos los filtros
-                  </button>
+                  {feedMode === 'following' ? (
+                    <button
+                      onClick={() => setFeedMode('all')}
+                      className="mt-2 px-5 py-2 bg-[#E09F3E] text-white rounded-full text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Ver todas las recetas
+                    </button>
+                  ) : recipes.filter((r) => r.status === 'published').length === 0 ? (
+                    <button
+                      onClick={handleCreateNewRecipe}
+                      className="mt-2 px-5 py-2 bg-[#E09F3E] text-white rounded-full text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Publicar primera receta
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handleClearFilters}
+                      className="mt-2 px-5 py-2 bg-[#E09F3E] text-white rounded-full text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Limpiar todos los filtros
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
@@ -692,22 +764,10 @@ function AppContent() {
               <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
                 El panel de moderación está reservado exclusivamente para cuentas con rol de <strong>Administrador</strong>. Los editores y usuarios estándar no tienen acceso a esta sección.
               </p>
-              <p className="text-xs text-stone-400">
-                Puedes cambiar rápidamente a la cuenta de Administrador para auditar la plataforma:
-              </p>
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => selectSpecificUser('user-ignacio')}
-                  className="w-full sm:w-auto px-5 py-2.5 bg-[#835500] hover:bg-[#5a3900] text-white rounded-full text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Cambiar a Ignacio (Admin)
-                </button>
-              </div>
               <button
                 type="button"
                 onClick={() => setActiveView('explorar')}
-                className="mt-3 text-xs text-stone-500 hover:text-stone-800 underline cursor-pointer"
+                className="mt-3 px-5 py-2 bg-[#835500] hover:bg-[#5a3900] text-white rounded-full text-xs font-bold transition-colors cursor-pointer"
               >
                 Volver a Explorar
               </button>
@@ -736,7 +796,7 @@ function AppContent() {
           </div>
           <div className="flex items-center gap-4 text-xs">
             <span className="text-[#514536]">Plataforma Gastronómica de Recetas</span>
-            {isStaff && (
+            {currentUser.role === 'admin' && (
               <button
                 onClick={() => setActiveView('moderacion')}
                 className="inline-flex items-center gap-1.5 text-xs text-[#333333] hover:text-[#000000] font-medium transition-colors cursor-pointer"
@@ -764,7 +824,6 @@ function AppContent() {
           onClose={() => setSelectedUserProfile(null)}
           onOpenRecipeDetail={(r) => setSelectedRecipeDetail(r)}
           onOpenReport={handleOpenReport}
-          onSwitchUser={(userId) => selectSpecificUser(userId)}
         />
 
         <RecipeEditorModal

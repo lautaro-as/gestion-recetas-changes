@@ -3,6 +3,12 @@ import { Recipe, RecipeComment, UserProfile } from '../types';
 import { useApp } from '../context/AppContext';
 import { ConfirmDeleteRecipeModal } from './ConfirmDeleteRecipeModal';
 import {
+  ARGENTINA_ZONES,
+  normalizeZone,
+  resolveIngredientStock,
+  toLocalDateTimeInputValue,
+} from '../utils/storeInventoryUtils';
+import {
   X,
   Clock,
   Users,
@@ -29,7 +35,8 @@ import {
   Store,
   Check,
   Calendar,
-  User,
+  MapPin,
+  RefreshCw,
   Pin
 } from 'lucide-react';
 
@@ -60,6 +67,9 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
     toggleCompareRecipe,
     deleteRecipe,
     addRecipeIngredientsToCart,
+    storeInventory,
+    verifyRecipeIngredientsStock,
+    updateUserLocation,
     comments,
     addComment,
     editComment,
@@ -87,8 +97,10 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const [activeZone, setActiveZone] = useState<string>(() => normalizeZone(currentUser.location));
+  const [isVerifyingStock, setIsVerifyingStock] = useState(false);
   const [inlineScheduledDate, setInlineScheduledDate] = useState(() => {
-    return new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 16);
+    return toLocalDateTimeInputValue(Date.now() + 86400000 * 3);
   });
 
   const formatScheduledDate = (dateStr?: string | null): string => {
@@ -110,6 +122,12 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
 
   useEffect(() => {
     if (!initialRecipe) return;
+    setActiveZone(normalizeZone(currentUser.location));
+    if (initialRecipe.scheduledPublishDate) {
+      setInlineScheduledDate(toLocalDateTimeInputValue(initialRecipe.scheduledPublishDate));
+    } else {
+      setInlineScheduledDate(toLocalDateTimeInputValue(Date.now() + 86400000 * 3));
+    }
     const prevBodyOverflow = document.body.style.overflow;
     const prevHtmlOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -118,7 +136,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
       document.body.style.overflow = prevBodyOverflow;
       document.documentElement.style.overflow = prevHtmlOverflow;
     };
-  }, [initialRecipe]);
+  }, [initialRecipe, currentUser.location]);
 
   if (!initialRecipe) return null;
   const recipe = recipes.find((r) => r.id === initialRecipe.id) || initialRecipe;
@@ -208,7 +226,33 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
     }
   };
 
-  const totalIngredientsCost = recipe.ingredients.reduce((acc, ing) => acc + ing.estimatedPrice, 0);
+  const resolvedIngredients = recipe.ingredients.map((ing) => ({
+    ing,
+    stock: resolveIngredientStock(ing, activeZone, storeInventory),
+  }));
+
+  const totalIngredientsCost = resolvedIngredients.reduce(
+    (acc, item) => acc + item.stock.unitPriceArs,
+    0
+  );
+
+  const handleZoneChange = (zone: string) => {
+    const normalized = normalizeZone(zone);
+    setActiveZone(normalized);
+    if (isAuthenticated) {
+      updateUserLocation(normalized);
+    }
+  };
+
+  const handleVerifyStockClick = async () => {
+    if (isVerifyingStock) return;
+    setIsVerifyingStock(true);
+    try {
+      await verifyRecipeIngredientsStock(recipe, activeZone);
+    } finally {
+      setIsVerifyingStock(false);
+    }
+  };
 
   return (
     <div
@@ -697,25 +741,53 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             {/* Ingredients Left Column (5 cols) */}
             <div className="lg:col-span-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="font-bold text-lg text-stone-900">Ingredientes</h3>
                   <p className="text-xs text-stone-500">
-                    Disponibilidad y tiendas asociadas
+                    Stock en tiempo real por ubicación
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleSelectAllIngredients}
-                  className="text-xs text-amber-700 hover:underline font-semibold"
+                  className="text-xs text-amber-700 hover:underline font-semibold shrink-0 cursor-pointer"
                 >
                   {selectedIngredientIds.length === recipe.ingredients.length ? 'Deseleccionar' : 'Marcar todos'}
                 </button>
               </div>
 
+              {/* RF-25: Location selector & live stock verifier */}
+              <div className="p-3 rounded-2xl bg-[#FFF9F0] border border-amber-200/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-[#835500] flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-[#E09F3E]" />
+                    <span>Tu Zona:</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleVerifyStockClick}
+                    disabled={isVerifyingStock || recipe.ingredients.length === 0}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#835500] bg-white hover:bg-amber-100 px-2.5 py-1 rounded-full border border-amber-300 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isVerifyingStock ? 'animate-spin' : ''}`} />
+                    <span>{isVerifyingStock ? 'Consultando...' : 'Verificar stock'}</span>
+                  </button>
+                </div>
+                <select
+                  value={activeZone}
+                  onChange={(e) => handleZoneChange(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-xl bg-white border border-amber-300/80 text-xs font-semibold text-stone-800 focus:ring-2 focus:ring-[#E09F3E] outline-none cursor-pointer"
+                >
+                  {ARGENTINA_ZONES.map((zone) => (
+                    <option key={zone} value={zone}>{zone}</option>
+                  ))}
+                </select>
+              </div>
+
               {/* Ingredients List with live stock check */}
               <div className="space-y-2.5">
-                {recipe.ingredients.map((ing) => {
+                {resolvedIngredients.map(({ ing, stock }) => {
                   const isChecked = selectedIngredientIds.includes(ing.id);
                   return (
                     <div
@@ -724,6 +796,8 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                       className={`p-3 rounded-2xl border transition-all cursor-pointer ${
                         isChecked
                           ? 'bg-amber-50/70 border-amber-300'
+                          : !stock.inStock
+                          ? 'bg-rose-50/40 border-rose-200'
                           : 'bg-white border-stone-200 hover:border-stone-300'
                       }`}
                     >
@@ -739,30 +813,39 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                             <div className="text-sm font-semibold text-stone-800">
                               {ing.quantity} {ing.unit} <span className="font-bold">{ing.name}</span>
                             </div>
-                            <div className="text-xs text-stone-500 flex items-center gap-1 mt-0.5">
-                              <Store className="w-3 h-3 text-stone-400" />
-                              <span>{ing.storeName}</span>
+                            <div className="text-xs text-stone-500 flex items-center gap-1 mt-0.5 flex-wrap">
+                              <Store className="w-3 h-3 text-stone-400 shrink-0" />
+                              <span className="font-medium text-stone-700">{stock.storeName}</span>
                               <span>•</span>
-                              <span className="font-medium text-emerald-700">$ {ing.estimatedPrice.toLocaleString('es-AR')}</span>
+                              <span className="font-semibold text-emerald-700">$ {stock.unitPriceArs.toLocaleString('es-AR')}</span>
+                            </div>
+                            <div className="text-[10px] text-stone-400 mt-0.5 flex items-center gap-1">
+                              <MapPin className="w-2.5 h-2.5 shrink-0" />
+                              <span>{stock.branchAddress}</span>
                             </div>
                           </div>
                         </div>
 
                         {/* Stock badge */}
                         <div className="text-right shrink-0">
-                          {ing.stockLevel === 'alto' && (
+                          {stock.stockLevel === 'alto' && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                              Stock Alto
+                              Stock Alto ({stock.stockUnits})
                             </span>
                           )}
-                          {ing.stockLevel === 'medio' && (
+                          {stock.stockLevel === 'medio' && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
-                              Stock Medio
+                              Stock Medio ({stock.stockUnits})
                             </span>
                           )}
-                          {ing.stockLevel === 'agotado' && (
+                          {stock.stockLevel === 'bajo' && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800">
+                              Últimas {stock.stockUnits} un.
+                            </span>
+                          )}
+                          {stock.stockLevel === 'agotado' && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
-                              Agotado
+                              Agotado (0)
                             </span>
                           )}
                         </div>

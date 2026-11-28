@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Recipe, Ingredient, Step, DietaryTag, RecipeStatus } from '../types';
 import { useApp } from '../context/AppContext';
 import { resizeImageToThumbnail } from '../utils/imageUtils';
+import { toLocalDateTimeInputValue } from '../utils/storeInventoryUtils';
 import {
   X,
   Plus,
@@ -59,8 +60,8 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
   const [status, setStatus] = useState<RecipeStatus>(recipeToEdit?.status || 'published');
   const [scheduledDate, setScheduledDate] = useState(
     recipeToEdit?.scheduledPublishDate
-      ? new Date(recipeToEdit.scheduledPublishDate).toISOString().slice(0, 16)
-      : new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 16)
+      ? toLocalDateTimeInputValue(recipeToEdit.scheduledPublishDate)
+      : toLocalDateTimeInputValue(Date.now() + 86400000 * 3)
   );
 
   // Ingredients: empty array when creating a new recipe
@@ -129,8 +130,8 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
         setStatus(recipeToEdit.status);
         setScheduledDate(
           recipeToEdit.scheduledPublishDate
-            ? new Date(recipeToEdit.scheduledPublishDate).toISOString().slice(0, 16)
-            : new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 16)
+            ? toLocalDateTimeInputValue(recipeToEdit.scheduledPublishDate)
+            : toLocalDateTimeInputValue(Date.now() + 86400000 * 3)
         );
         setIngredients(
           recipeToEdit.ingredients && recipeToEdit.ingredients.length > 0
@@ -167,7 +168,7 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
         setVideoUrl('');
         setCoAuthorsText('');
         setStatus('published');
-        setScheduledDate(new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 16));
+        setScheduledDate(toLocalDateTimeInputValue(Date.now() + 86400000 * 3));
         setIngredients([]);
         setSteps([
           {
@@ -713,7 +714,7 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
                 <div className="relative">
                   <input
                     type="text"
-                    placeholder="Ej. @juan, @lucianutri, @camicocina..."
+                    placeholder="Ej. @cocinero, @pastelero..."
                     value={coAuthorsText}
                     onFocus={() => setShowCollaboratorSuggestions(true)}
                     onChange={(e) => {
@@ -860,7 +861,7 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
 
                 <p className="text-[10px] text-stone-500 mt-1 flex items-center gap-1">
                   <Info className="w-3 h-3 text-stone-400 shrink-0" />
-                  Al incluir un colaborador registrado (ej. @juan), este podrá visualizar y editar conjuntamente esta receta.
+                  Al incluir un colaborador registrado (ej. @alias), este podrá visualizar y editar conjuntamente esta receta.
                 </p>
               </div>
 

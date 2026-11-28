@@ -1,15 +1,17 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import {
-  X,
+  ARGENTINA_ZONES,
+  normalizeZone,
+  resolveIngredientStock,
+} from '../utils/storeInventoryUtils';
+import {
   ShoppingCart,
   Trash2,
   CheckCircle2,
   Store,
-  Sparkles,
   AlertCircle,
   CreditCard,
-  PackageCheck,
   CheckSquare,
   Square,
   BadgeCheck,
@@ -23,12 +25,12 @@ interface ShoppingCartDrawerProps {
 }
 
 const ARG_STORES = [
-  { id: 'Todas', name: 'Todas las tiendas asociadas', location: 'CABA y Gran Buenos Aires' },
-  { id: 'Coto Digital', name: 'Coto Digital', location: 'Av. Cabildo 545, Belgrano, CABA' },
-  { id: 'Carrefour Market', name: 'Carrefour Market', location: 'Av. Corrientes 3247, Abasto, CABA' },
-  { id: 'Jumbo Hipermercado', name: 'Jumbo Hipermercado', location: 'Av. Santa Fe 3253, Palermo, CABA' },
-  { id: 'Supermercados Día', name: 'Supermercados Día', location: 'Av. Rivadavia 2100, Balvanera, CABA' },
-  { id: 'Mercado Central', name: 'Mercado Central de Bs As', location: 'Autopista Riccheri y Boulogne Sur Mer' },
+  { id: 'Todas', name: 'Todas las tiendas asociadas', location: 'Red de cobertura nacional' },
+  { id: 'Coto Digital', name: 'Coto Digital', location: 'Sucursal de cercanía por zona' },
+  { id: 'Carrefour Market', name: 'Carrefour Market', location: 'Sucursal de cercanía por zona' },
+  { id: 'Jumbo Hipermercado', name: 'Jumbo Hipermercado', location: 'Sucursal de cercanía por zona' },
+  { id: 'Supermercados Día', name: 'Supermercados Día', location: 'Sucursal de cercanía por zona' },
+  { id: 'Mercado Central', name: 'Mercado Central', location: 'Mercado de abastecimiento zonal' },
 ];
 
 export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
@@ -37,17 +39,41 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
 }) => {
   const {
     cart,
+    storeInventory,
+    currentUser,
+    updateUserLocation,
+    completeCartCheckout,
     togglePantryItem,
     removeFromCart,
     clearCart,
     selectedStoreFilter,
     setSelectedStoreFilter,
-    showToast
   } = useApp();
 
+  const [selectedZone, setSelectedZone] = useState<string>(() => normalizeZone(currentUser.location));
   const [checkoutComplete, setCheckoutComplete] = useState(false);
+  const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [lastOrderSummary, setLastOrderSummary] = useState<{
+    total: number;
+    count: number;
+    saved: number;
+    zone: string;
+    storeLabel: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedZone(normalizeZone(currentUser.location));
+    }
+  }, [isOpen, currentUser.location]);
 
   if (!isOpen) return null;
+
+  const handleZoneChange = (newZone: string) => {
+    const normalized = normalizeZone(newZone);
+    setSelectedZone(normalized);
+    updateUserLocation(normalized);
+  };
 
   // Filter items by store
   const filteredCart = selectedStoreFilter === 'Todas'
@@ -58,17 +84,51 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
   const itemsToBuy = filteredCart.filter((item) => !item.haveInPantry);
   const itemsInPantry = filteredCart.filter((item) => item.haveInPantry);
 
+  // Resolve real-time stock & ARS pricing for each item based on user's selected zone
+  const resolvedBuyItems = itemsToBuy.map((item) => ({
+    item,
+    stock: resolveIngredientStock(item.ingredient, selectedZone, storeInventory),
+  }));
+
+  const resolvedPantryItems = itemsInPantry.map((item) => ({
+    item,
+    stock: resolveIngredientStock(item.ingredient, selectedZone, storeInventory),
+  }));
+
+  const outOfStockItems = resolvedBuyItems.filter(
+    ({ item, stock }) => !stock.inStock || stock.stockUnits < Math.max(1, Math.ceil(item.quantityNeeded || 1))
+  );
+  const hasOutOfStock = outOfStockItems.length > 0;
+
   // Total in Argentine Pesos (ARS)
-  const subtotal = itemsToBuy.reduce((sum, item) => sum + (item.ingredient?.estimatedPrice || 0), 0);
-  const totalSaved = itemsInPantry.reduce((sum, item) => sum + (item.ingredient?.estimatedPrice || 0), 0);
+  const subtotal = resolvedBuyItems.reduce((sum, { stock }) => sum + stock.unitPriceArs, 0);
+  const totalSaved = resolvedPantryItems.reduce((sum, { stock }) => sum + stock.unitPriceArs, 0);
   const deliveryFee = itemsToBuy.length > 0 ? 2500 : 0; // $ 2.500 ARS envío conjunto
   const grandTotal = subtotal + deliveryFee;
 
   const currentStoreInfo = ARG_STORES.find(s => s.id === selectedStoreFilter) || ARG_STORES[0];
 
-  const handleSimulateCheckout = () => {
-    setCheckoutComplete(true);
-    showToast('¡Pedido confirmado con las tiendas argentinas asociadas!');
+  const handleCheckout = async () => {
+    if (itemsToBuy.length === 0 || hasOutOfStock || isCheckingOut) return;
+    setIsCheckingOut(true);
+    try {
+      const snapshot = {
+        total: grandTotal,
+        count: itemsToBuy.length,
+        saved: totalSaved,
+        zone: selectedZone,
+        storeLabel: selectedStoreFilter === 'Todas'
+          ? 'Coto, Carrefour, Jumbo, Día y Mercado Central'
+          : selectedStoreFilter,
+      };
+      const ok = await completeCartCheckout(itemsToBuy, selectedZone);
+      if (ok) {
+        setLastOrderSummary(snapshot);
+        setCheckoutComplete(true);
+      }
+    } finally {
+      setIsCheckingOut(false);
+    }
   };
 
   return (
@@ -88,7 +148,10 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={() => {
+              setCheckoutComplete(false);
+              onClose();
+            }}
             className="text-amber-100 hover:text-white p-1 rounded-full hover:bg-white/10 transition-colors cursor-pointer"
             aria-label="Cerrar carrito"
           >
@@ -97,7 +160,7 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
         </div>
 
         {/* Content */}
-        {checkoutComplete ? (
+        {checkoutComplete && lastOrderSummary ? (
           <div className="p-8 text-center my-auto space-y-4">
             <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[36px]">check_circle</span>
@@ -106,28 +169,32 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
               ¡Pedido Realizado con Éxito!
             </h4>
             <p className="text-xs text-stone-600 leading-relaxed">
-              Tus ingredientes han sido ordenados directamente en las tiendas argentinas asociadas seleccionadas ({selectedStoreFilter === 'Todas' ? 'Coto, Carrefour, Jumbo, Día y Mercado Central' : selectedStoreFilter}). Recibirás la entrega en tu dirección asignada en CABA / GBA.
+              Tus ingredientes han sido confirmados y descontados del stock en tiempo real en las tiendas asociadas ({lastOrderSummary.storeLabel}) para la zona <strong>{lastOrderSummary.zone}</strong>.
             </p>
             <div className="p-4 bg-[#F6F3F2] rounded-2xl border border-stone-200 text-left text-xs space-y-2">
               <div className="flex justify-between items-center">
                 <span className="text-stone-500">Total abonado:</span>
-                <strong className="text-emerald-700 text-sm">$ {grandTotal.toLocaleString('es-AR')}</strong>
+                <strong className="text-emerald-700 text-sm">$ {lastOrderSummary.total.toLocaleString('es-AR')}</strong>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-stone-500">Ingredientes pedidos:</span>
-                <strong className="text-stone-800">{itemsToBuy.length} ítems</strong>
+                <strong className="text-stone-800">{lastOrderSummary.count} ítems</strong>
               </div>
-              {totalSaved > 0 && (
+              <div className="flex justify-between items-center">
+                <span className="text-stone-500">Zona de entrega:</span>
+                <strong className="text-stone-800">{lastOrderSummary.zone}</strong>
+              </div>
+              {lastOrderSummary.saved > 0 && (
                 <div className="flex justify-between items-center text-emerald-800 font-semibold pt-1 border-t border-stone-200">
                   <span>Ahorro en tu despensa:</span>
-                  <span>$ {totalSaved.toLocaleString('es-AR')}</span>
+                  <span>$ {lastOrderSummary.saved.toLocaleString('es-AR')}</span>
                 </div>
               )}
             </div>
             <button
               onClick={() => {
-                clearCart();
                 setCheckoutComplete(false);
+                setLastOrderSummary(null);
                 onClose();
               }}
               className="w-full py-2.5 bg-[#E09F3E] hover:bg-[#835500] text-white font-bold rounded-full text-xs transition-colors cursor-pointer"
@@ -142,11 +209,39 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
             </div>
             <h4 className="font-bold text-stone-800 text-base">Tu carrito está vacío</h4>
             <p className="text-xs text-stone-500 max-w-xs mx-auto leading-relaxed">
-              Visita cualquier receta del catálogo y presiona "Comprar Ingredientes" para armar tu lista de compras virtual con supermercados argentinos asociados.
+              Visita cualquier receta del catálogo y presiona "Comprar Ingredientes" para verificar stock real según tu ubicación y armar tu lista de compra.
             </p>
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
+            {/* Delivery Zone Selector (RF-25) */}
+            <div className="space-y-1.5 bg-[#FFF9F0] p-3.5 rounded-2xl border border-amber-200/80">
+              <label className="block text-[11px] font-bold text-[#835500] uppercase flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-[#E09F3E]" />
+                  Tu Zona de Entrega (Stock en Vivo):
+                </span>
+                <span className="text-[10px] text-emerald-700 font-bold">Actualizado</span>
+              </label>
+              <div className="relative">
+                <select
+                  value={selectedZone}
+                  onChange={(e) => handleZoneChange(e.target.value)}
+                  className="w-full px-3 py-2 pr-8 rounded-xl border border-amber-300 text-xs bg-white font-bold text-stone-800 focus:ring-2 focus:ring-amber-500 outline-none appearance-none cursor-pointer"
+                >
+                  {ARGENTINA_ZONES.map((zone) => (
+                    <option key={zone} value={zone}>{zone}</option>
+                  ))}
+                </select>
+                <span className="material-symbols-outlined text-[20px] text-stone-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                  expand_more
+                </span>
+              </div>
+              <p className="text-[10px] text-stone-500">
+                Verificamos disponibilidad y precios de sucursales cercanas a <strong>{selectedZone}</strong>.
+              </p>
+            </div>
+
             {/* Store Filter Selector with Argentine supermarkets */}
             <div className="space-y-1.5">
               <label className="block text-[11px] font-bold text-stone-700 uppercase flex items-center justify-between">
@@ -177,7 +272,7 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
               <div className="p-2.5 bg-stone-50 rounded-xl border border-stone-200/80 flex items-center justify-between text-[11px] text-stone-600">
                 <div className="flex items-center gap-1.5 truncate">
                   <BadgeCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span className="truncate">{currentStoreInfo.location}</span>
+                  <span className="truncate">{currentStoreInfo.location} ({selectedZone})</span>
                 </div>
                 <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold shrink-0 ml-1">
                   Stock Verificado
@@ -185,7 +280,20 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
               </div>
             </div>
 
-            {/* Smart Pantry Tip Card - Improved explanation & visual design */}
+            {/* Out of stock alert if needed */}
+            {hasOutOfStock && (
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-900">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="block font-bold">Sin stock suficiente en {selectedZone}</strong>
+                  <span className="text-[11px] text-rose-800">
+                    Hay {outOfStockItems.length} ingrediente(s) agotado(s) o con unidades insuficientes en esta zona. Puedes marcarlos en despensa, quitarlos o cambiar tu zona de entrega.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Smart Pantry Tip Card */}
             <div className="bg-gradient-to-br from-amber-50 via-orange-50/50 to-stone-50 rounded-2xl border-2 border-amber-300/90 p-4 shadow-xs space-y-2.5">
               <div className="flex items-center gap-2">
                 <span className="w-7 h-7 rounded-full bg-[#E09F3E] text-white flex items-center justify-center text-sm font-bold shadow-xs shrink-0">
@@ -247,19 +355,21 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
                 </div>
               )}
 
-              {itemsToBuy.map((item) => {
-                const stockLevel = item.ingredient?.stockLevel || 'alto';
+              {resolvedBuyItems.map(({ item, stock }) => {
+                const stockLevel = stock.stockLevel;
                 return (
                   <div
                     key={item.id}
-                    className="p-3.5 rounded-2xl bg-white border border-stone-200 shadow-xs space-y-2 hover:border-amber-200 transition-colors"
+                    className={`p-3.5 rounded-2xl bg-white border shadow-xs space-y-2 transition-colors ${
+                      !stock.inStock ? 'border-rose-300 bg-rose-50/30' : 'border-stone-200 hover:border-amber-200'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5">
                         <button
                           type="button"
                           onClick={() => togglePantryItem(item.id)}
-                          title="Marcar como ya disponible en mi despensa (no comprar)"
+                          title="Ya lo tengo en casa (descontar de la compra)"
                           className="mt-0.5 text-stone-400 hover:text-amber-600 cursor-pointer p-0.5"
                         >
                           <Square className="w-4 h-4" />
@@ -273,14 +383,18 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
                           </div>
                           <div className="text-[10px] text-stone-500 mt-0.5 flex items-center gap-1">
                             <Store className="w-3 h-3 text-stone-400 shrink-0" />
-                            <span className="font-semibold text-stone-700">{item.storeName || item.ingredient.storeName}</span>
+                            <span className="font-semibold text-stone-700">{stock.storeName}</span>
+                          </div>
+                          <div className="text-[10px] text-stone-400 mt-0.5 flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-stone-400 shrink-0" />
+                            <span>{stock.branchAddress}</span>
                           </div>
                         </div>
                       </div>
 
                       <div className="text-right shrink-0">
                         <div className="text-xs font-bold text-emerald-700">
-                          $ {item.ingredient.estimatedPrice.toLocaleString('es-AR')}
+                          $ {stock.unitPriceArs.toLocaleString('es-AR')}
                         </div>
                         <button
                           type="button"
@@ -297,31 +411,31 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
                     <div className="flex items-center justify-between text-[10px] pt-2 border-t border-stone-100">
                       <span className="flex items-center gap-1 text-stone-500">
                         <Clock className="w-3 h-3 text-stone-400" />
-                        <span>Disponibilidad en góndola:</span>
+                        <span>Disponibilidad en {selectedZone}:</span>
                       </span>
 
                       {stockLevel === 'alto' && (
                         <span className="px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800 flex items-center gap-1">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                          <span>En stock (15+ un.)</span>
+                          <span>En stock ({stock.stockUnits} un.)</span>
                         </span>
                       )}
                       {stockLevel === 'medio' && (
                         <span className="px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-800 flex items-center gap-1">
                           <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
-                          <span>Stock moderado (5 un.)</span>
+                          <span>Stock moderado ({stock.stockUnits} un.)</span>
                         </span>
                       )}
                       {stockLevel === 'bajo' && (
                         <span className="px-2 py-0.5 rounded-full font-bold bg-orange-100 text-orange-800 flex items-center gap-1">
                           <span className="w-1.5 h-1.5 rounded-full bg-orange-600" />
-                          <span>¡Últimas unidades!</span>
+                          <span>¡Últimas {stock.stockUnits} un.!</span>
                         </span>
                       )}
                       {stockLevel === 'agotado' && (
                         <span className="px-2 py-0.5 rounded-full font-bold bg-rose-100 text-rose-800 flex items-center gap-1">
                           <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
-                          <span>Agotado temporal</span>
+                          <span>Agotado (0 un.)</span>
                         </span>
                       )}
                     </div>
@@ -330,17 +444,17 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
               })}
 
               {/* Items in Pantry section */}
-              {itemsInPantry.length > 0 && (
+              {resolvedPantryItems.length > 0 && (
                 <div className="pt-3 border-t border-stone-200 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-stone-400 uppercase">
-                      En mi despensa personal ({itemsInPantry.length})
+                      En mi despensa personal ({resolvedPantryItems.length})
                     </span>
                     <span className="text-[10px] text-emerald-700 font-bold">
                       Ahorro: $ {totalSaved.toLocaleString('es-AR')}
                     </span>
                   </div>
-                  {itemsInPantry.map((item) => (
+                  {resolvedPantryItems.map(({ item, stock }) => (
                     <div
                       key={item.id}
                       className="p-2.5 rounded-xl bg-stone-50 border border-stone-200/80 flex items-center justify-between text-xs opacity-75 hover:opacity-100 transition-opacity"
@@ -359,7 +473,7 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
                         </span>
                       </div>
                       <span className="text-[11px] text-emerald-700 font-bold shrink-0 ml-2">
-                        +$ {item.ingredient.estimatedPrice.toLocaleString('es-AR')}
+                        +$ {stock.unitPriceArs.toLocaleString('es-AR')}
                       </span>
                     </div>
                   ))}
@@ -374,11 +488,11 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
           <div className="p-5 bg-stone-50 border-t border-stone-200 shrink-0 space-y-3">
             <div className="space-y-1.5 text-xs text-stone-600">
               <div className="flex justify-between">
-                <span>Subtotal ingredientes:</span>
+                <span>Subtotal ingredientes ({selectedZone}):</span>
                 <span className="font-semibold text-stone-900">$ {subtotal.toLocaleString('es-AR')}</span>
               </div>
               <div className="flex justify-between">
-                <span>Envío estimado (CABA/GBA):</span>
+                <span>Envío estimado a tu zona:</span>
                 <span className="font-semibold text-stone-900">
                   {deliveryFee > 0 ? `$ ${deliveryFee.toLocaleString('es-AR')}` : 'Sin costo'}
                 </span>
@@ -391,12 +505,18 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
 
             <button
               type="button"
-              onClick={handleSimulateCheckout}
-              disabled={itemsToBuy.length === 0}
+              onClick={handleCheckout}
+              disabled={itemsToBuy.length === 0 || hasOutOfStock || isCheckingOut}
               className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-stone-300 text-white font-bold rounded-2xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer"
             >
               <CreditCard className="w-4 h-4" />
-              <span>Comprar en Tiendas Asociadas ($ {grandTotal.toLocaleString('es-AR')})</span>
+              <span>
+                {isCheckingOut
+                  ? 'Confirmando stock y pedido...'
+                  : hasOutOfStock
+                  ? 'Revisa ítems sin stock para continuar'
+                  : `Comprar en Tiendas Asociadas ($ ${grandTotal.toLocaleString('es-AR')})`}
+              </span>
             </button>
           </div>
         )}

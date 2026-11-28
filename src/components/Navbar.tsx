@@ -23,8 +23,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   const {
     currentUser,
     isAuthenticated,
-    allUsers,
-    selectSpecificUser,
     logoutUser,
     comparingRecipeIds,
     cart,
@@ -465,48 +463,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                         </span>
                         <span>Cerrar sesión</span>
                       </button>
-                    </div>
-
-                    {/* Quick test seeder accounts */}
-                    <div className="pt-2 border-t border-stone-100">
-                      <div className="flex items-center justify-between px-2 mb-1">
-                        <span className="text-[10px] uppercase font-bold text-stone-400">
-                          Cuentas Rápidas:
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsSwitchAccountModalOpen(true);
-                            setShowRoleMenu(false);
-                          }}
-                          className="text-[10px] text-amber-700 hover:underline font-semibold"
-                        >
-                          Ver todas
-                        </button>
-                      </div>
-                      <div className="space-y-1 max-h-36 overflow-y-auto">
-                        {allUsers.slice(0, 5).map((u) => (
-                          <button
-                            key={u.id}
-                            onClick={() => {
-                              selectSpecificUser(u.id);
-                              setShowRoleMenu(false);
-                            }}
-                            className={`w-full flex items-center justify-between p-1.5 rounded-xl text-left text-xs transition-colors cursor-pointer ${
-                              u.id === currentUser.id
-                                ? 'bg-[#FFDDB9]/50 font-bold text-[#5A3900]'
-                                : 'hover:bg-stone-50 text-stone-700'
-                            }`}
-                            type="button"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <img src={u.avatar} alt={u.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
-                              <div className="truncate text-[11px]">{u.name}</div>
-                            </div>
-                            <span className="text-[9px] text-stone-400 uppercase shrink-0">{u.role}</span>
-                          </button>
-                        ))}
-                      </div>
                     </div>
                   </div>
                 )}

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import {
   UserProfile,
   UserRole,
@@ -10,34 +10,99 @@ import {
   ForumReply,
   AppNotification,
   RecipeCollection,
-  Ingredient,
   SubProfile,
   DietaryTag,
-  RecipeStatus
+  RecipeStatus,
+  StoreInventoryItem
 } from '../types';
-import {
-  INITIAL_USERS,
-  INITIAL_RECIPES,
-  INITIAL_COMMENTS,
-  INITIAL_FORUM_TOPICS,
-  INITIAL_FORUM_REPLIES,
-  INITIAL_REPORTS,
-  INITIAL_COLLECTIONS,
-  INITIAL_NOTIFICATIONS
-} from '../data/seedData';
 import { downloadRecipePdf } from '../utils/recipePdfGenerator';
-import { downloadWeeklyPlannerPdf, downloadRecipePackagePdf } from '../utils/weeklyPlannerPdfGenerator';
+import { downloadRecipePackagePdf } from '../utils/weeklyPlannerPdfGenerator';
+import {
+  buildDefaultInventoryRecord,
+  buildInventoryDocId,
+  computeStockLevel,
+  normalizeZone,
+  resolveIngredientStock,
+  getFamousWeeklyRecipes as computeFamousWeeklyRecipes
+} from '../utils/storeInventoryUtils';
 import {
   collection,
   doc,
   getDoc,
+  getDocs,
+  query,
+  where,
   setDoc as rawSetDoc,
   deleteDoc,
   onSnapshot
 } from 'firebase/firestore';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  setPersistence,
+  browserLocalPersistence,
+  browserSessionPersistence
+} from 'firebase/auth';
 import { db, auth, googleProvider, testConnection } from '../firebase/config';
 import { handleFirestoreError, cleanForFirestore, OperationType } from '../firebase/firestoreErrors';
+
+const ADMIN_EMAILS = new Set([
+  'medilautaro06@gmail.com',
+  'admin@gusto.app',
+  'lautarex2017@gmail.com',
+]);
+
+const LEGACY_SEED_IDS = {
+  users: ['user-mateo', 'user-lucia', 'user-camila', 'user-ignacio', 'user-juan', 'user-julia'],
+  recipes: ['rec-1', 'rec-2', 'rec-3', 'rec-4', 'rec-5', 'rec-6', 'rec-7', 'rec-8', 'rec-9', 'rec-scheduled-1', 'rec-spam-example'],
+  recipe_comments: ['comm-1', 'comm-2', 'comm-3'],
+  forum_topics: ['top-1', 'top-2', 'top-3'],
+  forum_replies: ['rep-1', 'rep-2'],
+  moderation_reports: ['rep-mod-1', 'rep-mod-2', 'rep-mod-3'],
+  recipe_collections: ['col-1', 'col-2'],
+  notifications: ['notif-1', 'notif-2', 'notif-3'],
+};
+
+const LEGACY_USER_ID_SET = new Set(LEGACY_SEED_IDS.users);
+
+const DEFAULT_AVATAR = '/assets/aistudio/default_avatar_b96d7689.jpg';
+
+const GUEST_USER: UserProfile = {
+  id: 'guest',
+  name: 'Invitado',
+  firstName: 'Invitado',
+  lastName: '',
+  gender: 'Prefiero no decirlo',
+  username: 'invitado',
+  email: '',
+  password: null as any,
+  passwordHash: null,
+  avatar: DEFAULT_AVATAR,
+  role: 'usuario',
+  bio: '',
+  specialties: [],
+  dietaryPreferences: [],
+  subprofiles: [],
+  activeSubProfileId: null,
+  followersCount: 0,
+  followingUserIds: [],
+  pinnedRecipeId: null,
+  wishlistRecipeIds: [],
+  location: 'CABA - Belgrano',
+  isBanned: false,
+};
+
+const hashPasswordSha256 = async (password: string): Promise<string> => {
+  const data = new TextEncoder().encode(password);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+};
 
 // Sanitized setDoc wrapper to prevent undefined field runtime errors in Firestore
 const setDoc = (docRef: any, data: any, options?: any) => {
@@ -55,7 +120,8 @@ export const normalizeUser = (u: any): UserProfile => {
     username: u?.username || (u?.name || 'usuario').toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''),
     email: u?.email || '',
     password: u?.password ?? null,
-    avatar: u?.avatar || '/assets/aistudio/default_avatar_b96d7689.jpg',
+    passwordHash: u?.passwordHash ?? null,
+    avatar: u?.avatar || DEFAULT_AVATAR,
     role: u?.role || 'usuario',
     bio: u?.bio || '',
     specialties: Array.isArray(u?.specialties) ? u.specialties : ['Cocina Casera'],
@@ -66,34 +132,29 @@ export const normalizeUser = (u: any): UserProfile => {
     followingUserIds: Array.isArray(u?.followingUserIds) ? u.followingUserIds : [],
     pinnedRecipeId: u?.pinnedRecipeId ?? null,
     wishlistRecipeIds: Array.isArray(u?.wishlistRecipeIds) ? u.wishlistRecipeIds : [],
-    location: u?.location || 'Argentina',
+    location: normalizeZone(u?.location),
     isBanned: Boolean(u?.isBanned)
   };
 };
 
-export const normalizeRecipe = (r: any, seedRecipe?: Recipe): Recipe => {
+export const normalizeRecipe = (r: any): Recipe => {
   const likedUserIds: string[] = Array.isArray(r?.likedUserIds) ? r.likedUserIds : [];
   const dislikedUserIds: string[] = Array.isArray(r?.dislikedUserIds) ? r.dislikedUserIds : [];
-  const seedBaseLikes = seedRecipe
-    ? Math.max(0, (seedRecipe.likesCount ?? 0) - (Array.isArray(seedRecipe.likedUserIds) ? seedRecipe.likedUserIds.length : 0))
-    : 0;
-  const seedBaseDislikes = seedRecipe
-    ? Math.max(0, (seedRecipe.dislikesCount ?? 0) - (Array.isArray(seedRecipe.dislikedUserIds) ? seedRecipe.dislikedUserIds.length : 0))
-    : 0;
   const baseLikes = typeof r?.baseLikes === 'number'
     ? r.baseLikes
-    : (seedRecipe ? seedBaseLikes : Math.max(0, (typeof r?.likesCount === 'number' ? r.likesCount : 0) - likedUserIds.length));
+    : Math.max(0, (typeof r?.likesCount === 'number' ? r.likesCount : 0) - likedUserIds.length);
   const baseDislikes = typeof r?.baseDislikes === 'number'
     ? r.baseDislikes
-    : (seedRecipe ? seedBaseDislikes : Math.max(0, (typeof r?.dislikesCount === 'number' ? r.dislikesCount : 0) - dislikedUserIds.length));
+    : Math.max(0, (typeof r?.dislikesCount === 'number' ? r.dislikesCount : 0) - dislikedUserIds.length);
 
   return {
     ...r,
     id: r?.id || `recipe-${Date.now()}`,
     title: r?.title || 'Receta sin título',
     description: r?.description || '',
-    category: r?.category || 'General',
+    category: r?.category || 'platos_fuertes',
     difficulty: r?.difficulty || 'media',
+    status: r?.status || 'published',
     prepTimeMin: typeof r?.prepTimeMin === 'number' ? r.prepTimeMin : 15,
     cookTimeMin: typeof r?.cookTimeMin === 'number' ? r.cookTimeMin : 20,
     servings: typeof r?.servings === 'number' ? r.servings : 4,
@@ -105,7 +166,7 @@ export const normalizeRecipe = (r: any, seedRecipe?: Recipe): Recipe => {
       fiberG: typeof r?.nutrition?.fiberG === 'number' ? r.nutrition.fiberG : 5,
     },
     authorName: r?.authorName || 'Chef Gusto',
-    authorAvatar: r?.authorAvatar || '/assets/aistudio/default_avatar_b96d7689.jpg',
+    authorAvatar: r?.authorAvatar || DEFAULT_AVATAR,
     coverImage: r?.coverImage || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80',
     likedUserIds,
     dislikedUserIds,
@@ -122,17 +183,13 @@ export const normalizeRecipe = (r: any, seedRecipe?: Recipe): Recipe => {
   };
 };
 
-export const normalizeComment = (c: any, seedComment?: RecipeComment): RecipeComment => {
+export const normalizeComment = (c: any): RecipeComment => {
   const likedUserIds: string[] = Array.isArray(c?.likedUserIds) ? c.likedUserIds : [];
   const dislikedUserIds: string[] = Array.isArray(c?.dislikedUserIds) ? c.dislikedUserIds : [];
   const baseLikes = typeof c?.baseLikes === 'number'
     ? c.baseLikes
-    : (typeof seedComment?.baseLikes === 'number'
-        ? seedComment.baseLikes
-        : Math.max(0, (typeof c?.likes === 'number' ? c.likes : 0) - likedUserIds.length));
-  const baseDislikes = typeof c?.baseDislikes === 'number'
-    ? c.baseDislikes
-    : (typeof seedComment?.baseDislikes === 'number' ? seedComment.baseDislikes : 0);
+    : Math.max(0, (typeof c?.likes === 'number' ? c.likes : 0) - likedUserIds.length);
+  const baseDislikes = typeof c?.baseDislikes === 'number' ? c.baseDislikes : 0;
 
   return {
     ...c,
@@ -144,17 +201,13 @@ export const normalizeComment = (c: any, seedComment?: RecipeComment): RecipeCom
   };
 };
 
-export const normalizeForumTopic = (t: any, seedTopic?: ForumTopic): ForumTopic => {
+export const normalizeForumTopic = (t: any): ForumTopic => {
   const likedUserIds: string[] = Array.isArray(t?.likedUserIds) ? t.likedUserIds : [];
   const dislikedUserIds: string[] = Array.isArray(t?.dislikedUserIds) ? t.dislikedUserIds : [];
   const baseLikes = typeof t?.baseLikes === 'number'
     ? t.baseLikes
-    : (typeof seedTopic?.baseLikes === 'number'
-        ? seedTopic.baseLikes
-        : Math.max(0, (typeof t?.likesCount === 'number' ? t.likesCount : 0) - likedUserIds.length));
-  const baseDislikes = typeof t?.baseDislikes === 'number'
-    ? t.baseDislikes
-    : (typeof seedTopic?.baseDislikes === 'number' ? seedTopic.baseDislikes : 0);
+    : Math.max(0, (typeof t?.likesCount === 'number' ? t.likesCount : 0) - likedUserIds.length);
+  const baseDislikes = typeof t?.baseDislikes === 'number' ? t.baseDislikes : 0;
 
   return {
     ...t,
@@ -170,17 +223,13 @@ export const normalizeForumTopic = (t: any, seedTopic?: ForumTopic): ForumTopic 
   };
 };
 
-export const normalizeForumReply = (r: any, seedReply?: ForumReply): ForumReply => {
+export const normalizeForumReply = (r: any): ForumReply => {
   const likedUserIds: string[] = Array.isArray(r?.likedUserIds) ? r.likedUserIds : [];
   const dislikedUserIds: string[] = Array.isArray(r?.dislikedUserIds) ? r.dislikedUserIds : [];
   const baseLikes = typeof r?.baseLikes === 'number'
     ? r.baseLikes
-    : (typeof seedReply?.baseLikes === 'number'
-        ? seedReply.baseLikes
-        : Math.max(0, (typeof r?.likesCount === 'number' ? r.likesCount : 0) - likedUserIds.length));
-  const baseDislikes = typeof r?.baseDislikes === 'number'
-    ? r.baseDislikes
-    : (typeof seedReply?.baseDislikes === 'number' ? seedReply.baseDislikes : 0);
+    : Math.max(0, (typeof r?.likesCount === 'number' ? r.likesCount : 0) - likedUserIds.length);
+  const baseDislikes = typeof r?.baseDislikes === 'number' ? r.baseDislikes : 0;
 
   return {
     ...r,
@@ -192,146 +241,20 @@ export const normalizeForumReply = (r: any, seedReply?: ForumReply): ForumReply 
   };
 };
 
-const mergeAllUsers = (firestoreUsers: UserProfile[] = [], cachedUsers: UserProfile[] = []): UserProfile[] => {
-  const map = new Map<string, UserProfile>();
-
-  // 1. Always start with all INITIAL_USERS as guaranteed defaults
-  for (const initU of INITIAL_USERS) {
-    map.set(initU.id, normalizeUser(initU));
-  }
-
-  // 2. Add cached local users (custom registered accounts)
-  for (const c of cachedUsers) {
-    if (!c?.id) continue;
-    const existing = map.get(c.id);
-    map.set(c.id, normalizeUser({ ...(existing || {}), ...c }));
-  }
-
-  // 3. Add or update from Firestore (source of truth for registered users)
-  for (const f of firestoreUsers) {
-    if (!f?.id) continue;
-    const existing = map.get(f.id);
-    map.set(f.id, normalizeUser({ ...(existing || {}), ...f }));
-  }
-
-  return Array.from(map.values());
-};
-
-const mergeAllRecipes = (firestoreRecipes: Recipe[] = []): Recipe[] => {
-  const map = new Map<string, Recipe>();
-  const seedMap = new Map(INITIAL_RECIPES.map(r => [r.id, r]));
-
-  // 1. Always start with all INITIAL_RECIPES
-  for (const initR of INITIAL_RECIPES) {
-    map.set(initR.id, normalizeRecipe(initR, initR));
-  }
-
-  // 2. Add or update from Firestore
-  for (const f of firestoreRecipes) {
-    if (!f?.id) continue;
-    // Skip empty dummy docs with no title or content
-    if ((!f.title || f.title === 'Receta sin título') && (!f.ingredients || f.ingredients.length === 0)) {
-      continue;
-    }
-    const existing = map.get(f.id);
-    const seed = seedMap.get(f.id);
-    map.set(f.id, normalizeRecipe({ ...(existing || {}), ...f }, seed));
-  }
-
-  return Array.from(map.values());
-};
-
-const mergeAllComments = (firestoreComments: RecipeComment[] = []): RecipeComment[] => {
-  const map = new Map<string, RecipeComment>();
-  const seedMap = new Map(INITIAL_COMMENTS.map(c => [c.id, c]));
-
-  for (const initC of INITIAL_COMMENTS) {
-    map.set(initC.id, normalizeComment(initC, initC));
-  }
-
-  for (const f of firestoreComments) {
-    if (!f?.id) continue;
-    const existing = map.get(f.id);
-    const seed = seedMap.get(f.id);
-    map.set(f.id, normalizeComment({ ...(existing || {}), ...f }, seed));
-  }
-
-  return Array.from(map.values());
-};
-
-const mergeAllTopics = (firestoreTopics: ForumTopic[] = []): ForumTopic[] => {
-  const map = new Map<string, ForumTopic>();
-  const seedMap = new Map(INITIAL_FORUM_TOPICS.map(t => [t.id, t]));
-
-  for (const initT of INITIAL_FORUM_TOPICS) {
-    map.set(initT.id, normalizeForumTopic(initT, initT));
-  }
-
-  for (const f of firestoreTopics) {
-    if (!f?.id) continue;
-    const existing = map.get(f.id);
-    const seed = seedMap.get(f.id);
-    map.set(f.id, normalizeForumTopic({ ...(existing || {}), ...f }, seed));
-  }
-
-  return Array.from(map.values());
-};
-
-const mergeAllReplies = (firestoreReplies: ForumReply[] = []): ForumReply[] => {
-  const map = new Map<string, ForumReply>();
-  const seedMap = new Map(INITIAL_FORUM_REPLIES.map(r => [r.id, r]));
-
-  for (const initR of INITIAL_FORUM_REPLIES) {
-    map.set(initR.id, normalizeForumReply(initR, initR));
-  }
-
-  for (const f of firestoreReplies) {
-    if (!f?.id) continue;
-    const existing = map.get(f.id);
-    const seed = seedMap.get(f.id);
-    map.set(f.id, normalizeForumReply({ ...(existing || {}), ...f }, seed));
-  }
-
-  return Array.from(map.values());
-};
-
-const mergeAllNotifications = (
-  firestoreNotifs: AppNotification[] = [],
-  cachedNotifs: AppNotification[] = []
-): AppNotification[] => {
-  const map = new Map<string, AppNotification>();
-
-  for (const initN of INITIAL_NOTIFICATIONS) {
-    map.set(initN.id, initN);
-  }
-  for (const c of cachedNotifs) {
-    if (c?.id) map.set(c.id, c);
-  }
-  for (const f of firestoreNotifs) {
-    if (f?.id) map.set(f.id, f);
-  }
-
-  return Array.from(map.values()).sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
-};
-
-const mergeAllReports = (firestoreReports: ModerationReport[] = [], cachedReports: ModerationReport[] = []): ModerationReport[] => {
-  const map = new Map<string, ModerationReport>();
-
-  for (const initR of INITIAL_REPORTS) {
-    map.set(initR.id, initR);
-  }
-
-  for (const c of cachedReports) {
-    if (c?.id) map.set(c.id, c);
-  }
-
-  for (const f of firestoreReports) {
-    if (f?.id) map.set(f.id, f);
-  }
-
-  return Array.from(map.values()).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+export const normalizeStoreInventoryItem = (item: any): StoreInventoryItem => {
+  const units = typeof item?.stockUnits === 'number' ? Math.max(0, item.stockUnits) : 0;
+  return {
+    id: item?.id || '',
+    ingredientKey: item?.ingredientKey || '',
+    ingredientName: item?.ingredientName || 'Ingrediente',
+    storeName: item?.storeName || 'Mercado Central',
+    locationZone: normalizeZone(item?.locationZone),
+    branchAddress: item?.branchAddress || 'Sucursal de cercanía',
+    unitPriceArs: typeof item?.unitPriceArs === 'number' ? item.unitPriceArs : 1500,
+    stockUnits: units,
+    stockLevel: computeStockLevel(units),
+    updatedAt: item?.updatedAt || new Date().toISOString(),
+  };
 };
 
 interface AppContextType {
@@ -340,30 +263,27 @@ interface AppContextType {
   setIsAuthenticated: (val: boolean) => void;
   currentUser: UserProfile;
   allUsers: UserProfile[];
-  switchUserRole: (role: UserRole) => void;
-  selectSpecificUser: (userId: string) => void;
-  loginUser: (email: string) => boolean;
-  loginUserWithPassword: (email: string, password: string, remember30Days?: boolean) => { success: boolean; message: string };
-  quickLoginAsUser: (userId: string, remember30Days?: boolean) => void;
-  loginWithGoogle: () => Promise<boolean>;
-  registerUser: (name: string, email: string, role: UserRole) => void;
+  loginUserWithPassword: (email: string, password: string, remember30Days?: boolean) => Promise<{ success: boolean; message: string }>;
+  loginWithGoogle: () => Promise<{ success: boolean; message?: string }>;
   registerNewUser: (params: {
     firstName: string;
     lastName: string;
     email: string;
     gender: string;
     password: string;
-  }) => { success: boolean; message: string };
+  }) => Promise<{ success: boolean; message: string }>;
   updateUserRole: (userId: string, newRole: UserRole) => void;
   logoutUser: () => void;
   updateUserProfile: (data: Partial<UserProfile>) => void;
+  updateUserLocation: (location: string) => void;
   addSubProfile: (name: string, relation: string, dietaryRestrictions: DietaryTag[]) => void;
+  deleteSubProfile: (subProfileId: string) => void;
   switchActiveSubProfile: (subProfileId: string | null) => void;
-  requestPasswordReset: (email: string) => { success: boolean; message: string };
+  requestPasswordReset: (email: string) => Promise<{ success: boolean; message: string }>;
   followUserToggle: (targetUserId: string) => void;
   authPromptTrigger: number;
   promptAuthRequired: (message?: string) => void;
-  
+
   // Recipes
   recipes: Recipe[];
   createRecipe: (recipeData: Omit<Recipe, 'id' | 'createdAt' | 'updatedAt' | 'likesCount' | 'dislikesCount' | 'likedUserIds' | 'dislikedUserIds' | 'commentsCount'>) => string;
@@ -374,21 +294,24 @@ interface AppContextType {
   toggleDislikeRecipe: (recipeId: string) => void;
   publishScheduledNow: (recipeId: string) => void;
   changeRecipeStatus: (recipeId: string, newStatus: RecipeStatus, scheduledDate?: string) => void;
-  
+
   // Comments
   comments: RecipeComment[];
   addComment: (recipeId: string, content: string, parentCommentId?: string) => void;
   editComment: (commentId: string, newContent: string) => void;
   deleteComment: (commentId: string) => void;
   toggleCommentVote: (commentId: string, type: 'like' | 'dislike') => void;
-  
+
   // Recipe Comparison
   comparingRecipeIds: string[];
   toggleCompareRecipe: (recipeId: string) => void;
   clearCompareRecipes: () => void;
 
-  // Shopping Cart & Ingredients
+  // Shopping Cart & Store Inventory (RF-25)
   cart: CartItem[];
+  storeInventory: StoreInventoryItem[];
+  verifyRecipeIngredientsStock: (recipe: Recipe, locationZone?: string) => Promise<StoreInventoryItem[]>;
+  completeCartCheckout: (itemsToBuy: CartItem[], locationZone: string) => Promise<boolean>;
   addRecipeIngredientsToCart: (recipe: Recipe, selectedIngredientIds?: string[]) => void;
   togglePantryItem: (cartItemId: string) => void;
   removeFromCart: (cartItemId: string) => void;
@@ -443,7 +366,7 @@ interface AppContextType {
   toastVariant: 'success' | 'warning' | 'error';
   showToast: (msg: string, variant?: 'success' | 'warning' | 'error') => void;
 
-  // Firebase status
+  // Backend status
   isFirebaseReady: boolean;
 }
 
@@ -454,17 +377,45 @@ const STORAGE_KEYS = {
   REMEMBER_EXPIRES: 'gusto_remember_expires_v1',
   IS_LOGGED_OUT: 'gusto_is_logged_out_v1',
   CART: 'gusto_cart_v1',
-  COMMENTS_CACHE: 'gusto_recipe_comments_cache_v2',
-  RECIPES_CACHE: 'gusto_recipes_cache_v2',
-  FORUM_TOPICS_CACHE: 'gusto_forum_topics_cache_v2',
-  FORUM_REPLIES_CACHE: 'gusto_forum_replies_cache_v2',
-  REPORTS_CACHE: 'gusto_moderation_reports_cache_v2',
-  NOTIFICATIONS_CACHE: 'gusto_notifications_cache_v2',
+  LEGACY_CLEANED: 'gusto_legacy_seed_cleaned_v1',
+  USERS_CACHE: 'gusto_users_cache_v3',
+  COMMENTS_CACHE: 'gusto_recipe_comments_cache_v3',
+  RECIPES_CACHE: 'gusto_recipes_cache_v3',
+  FORUM_TOPICS_CACHE: 'gusto_forum_topics_cache_v3',
+  FORUM_REPLIES_CACHE: 'gusto_forum_replies_cache_v3',
+  REPORTS_CACHE: 'gusto_moderation_reports_cache_v3',
+  NOTIFICATIONS_CACHE: 'gusto_notifications_cache_v3',
+  COLLECTIONS_CACHE: 'gusto_collections_cache_v3',
+  STORE_INVENTORY_CACHE: 'gusto_store_inventory_cache_v3',
+};
+
+const readArrayCache = <T,>(key: string, mapper: (raw: any) => T): T[] => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) || '[]');
+    if (Array.isArray(raw)) return raw.map(mapper);
+  } catch {}
+  return [];
+};
+
+const writeCache = (key: string, data: any) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch {}
 };
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isFirebaseReady, setIsFirebaseReady] = useState(false);
   const [authPromptTrigger, setAuthPromptTrigger] = useState<number>(0);
+  const publishingScheduledRef = useRef<Set<string>>(new Set());
+  const usersSyncedRef = useRef(false);
+
+  const showToast = (msg: string, variant: 'success' | 'warning' | 'error' = 'success') => {
+    setToastVariant(variant);
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, variant === 'warning' || variant === 'error' ? 5000 : 4000);
+  };
 
   const promptAuthRequired = (message?: string) => {
     setAuthPromptTrigger(Date.now());
@@ -473,10 +424,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Authentication State
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+  // Clear obsolete v1/v2 seed caches once
+  useEffect(() => {
+    [
+      'gusto_custom_users_cache',
+      'gusto_recipe_comments_cache_v2',
+      'gusto_recipes_cache_v2',
+      'gusto_forum_topics_cache_v2',
+      'gusto_forum_replies_cache_v2',
+      'gusto_moderation_reports_cache_v2',
+      'gusto_notifications_cache_v2',
+    ].forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+      } catch {}
+    });
+  }, []);
+
+  // Authentication State (never defaults to any fake/seed user)
+  const [currentUserId, setCurrentUserId] = useState<string>(() => {
     const explicitlyLoggedOut = localStorage.getItem(STORAGE_KEYS.IS_LOGGED_OUT) === 'true';
-    if (explicitlyLoggedOut) return false;
+    if (explicitlyLoggedOut) return '';
 
     const rememberExpires = localStorage.getItem(STORAGE_KEYS.REMEMBER_EXPIRES);
     if (rememberExpires) {
@@ -484,87 +452,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (Date.now() > expiresAt) {
         localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
         localStorage.removeItem(STORAGE_KEYS.REMEMBER_EXPIRES);
-        return false;
+        return '';
       }
     }
 
-    const savedUserId = localStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID) || sessionStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID);
-    return Boolean(savedUserId);
+    const saved =
+      localStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID) ||
+      sessionStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID) ||
+      '';
+    if (!saved || LEGACY_USER_ID_SET.has(saved)) {
+      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+      sessionStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+      return '';
+    }
+    return saved;
   });
 
-  const [users, setUsers] = useState<UserProfile[]>(() => {
-    try {
-      const cached = JSON.parse(localStorage.getItem('gusto_custom_users_cache') || '[]');
-      return mergeAllUsers([], Array.isArray(cached) ? cached : []);
-    } catch {}
-    return INITIAL_USERS.map(normalizeUser);
-  });
-  const [currentUserId, setCurrentUserId] = useState<string>(() => {
-    const explicitlyLoggedOut = localStorage.getItem(STORAGE_KEYS.IS_LOGGED_OUT) === 'true';
-    if (explicitlyLoggedOut) return '';
-    return localStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID) || sessionStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID) || 'user-mateo';
-  });
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(currentUserId));
 
-  const [recipes, setRecipes] = useState<Recipe[]>(() => {
-    try {
-      const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.RECIPES_CACHE) || '[]');
-      if (Array.isArray(cached) && cached.length > 0) {
-        return mergeAllRecipes(cached);
-      }
-    } catch {}
-    return INITIAL_RECIPES.map(r => normalizeRecipe(r, r));
-  });
-
-  const [comments, setComments] = useState<RecipeComment[]>(() => {
-    try {
-      const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.COMMENTS_CACHE) || '[]');
-      if (Array.isArray(cached) && cached.length > 0) {
-        return mergeAllComments(cached);
-      }
-    } catch {}
-    return INITIAL_COMMENTS.map(c => normalizeComment(c, c));
-  });
-
-  const [forumTopics, setForumTopics] = useState<ForumTopic[]>(() => {
-    try {
-      const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.FORUM_TOPICS_CACHE) || '[]');
-      if (Array.isArray(cached) && cached.length > 0) {
-        return mergeAllTopics(cached);
-      }
-    } catch {}
-    return INITIAL_FORUM_TOPICS.map(t => normalizeForumTopic(t, t));
-  });
-
-  const [forumReplies, setForumReplies] = useState<ForumReply[]>(() => {
-    try {
-      const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.FORUM_REPLIES_CACHE) || '[]');
-      if (Array.isArray(cached) && cached.length > 0) {
-        return mergeAllReplies(cached);
-      }
-    } catch {}
-    return INITIAL_FORUM_REPLIES.map(r => normalizeForumReply(r, r));
-  });
-  const [reports, setReports] = useState<ModerationReport[]>(() => {
-    try {
-      const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.REPORTS_CACHE) || '[]');
-      if (Array.isArray(cached) && cached.length > 0) {
-        return mergeAllReports([], cached);
-      }
-    } catch {}
-    return INITIAL_REPORTS;
-  });
-  const [collections, setCollections] = useState<RecipeCollection[]>(INITIAL_COLLECTIONS);
-  const [notifications, setNotifications] = useState<AppNotification[]>(() => {
-    try {
-      const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS_CACHE) || '[]');
-      return mergeAllNotifications([], Array.isArray(cached) ? cached : []);
-    } catch {}
-    return mergeAllNotifications([], []);
-  });
+  const [users, setUsers] = useState<UserProfile[]>(() =>
+    readArrayCache(STORAGE_KEYS.USERS_CACHE, normalizeUser)
+  );
+  const [recipes, setRecipes] = useState<Recipe[]>(() =>
+    readArrayCache(STORAGE_KEYS.RECIPES_CACHE, normalizeRecipe)
+  );
+  const [comments, setComments] = useState<RecipeComment[]>(() =>
+    readArrayCache(STORAGE_KEYS.COMMENTS_CACHE, normalizeComment)
+  );
+  const [forumTopics, setForumTopics] = useState<ForumTopic[]>(() =>
+    readArrayCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, normalizeForumTopic)
+  );
+  const [forumReplies, setForumReplies] = useState<ForumReply[]>(() =>
+    readArrayCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, normalizeForumReply)
+  );
+  const [reports, setReports] = useState<ModerationReport[]>(() =>
+    readArrayCache(STORAGE_KEYS.REPORTS_CACHE, (r) => r as ModerationReport)
+  );
+  const [collections, setCollections] = useState<RecipeCollection[]>(() =>
+    readArrayCache(STORAGE_KEYS.COLLECTIONS_CACHE, (c) => c as RecipeCollection)
+  );
+  const [notifications, setNotifications] = useState<AppNotification[]>(() =>
+    readArrayCache(STORAGE_KEYS.NOTIFICATIONS_CACHE, (n) => n as AppNotification)
+  );
+  const [storeInventory, setStoreInventory] = useState<StoreInventoryItem[]>(() =>
+    readArrayCache(STORAGE_KEYS.STORE_INVENTORY_CACHE, normalizeStoreInventoryItem)
+  );
 
   const [cart, setCart] = useState<CartItem[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.CART);
-    return saved ? JSON.parse(saved) : [];
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.CART);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
   });
 
   const [comparingRecipeIds, setComparingRecipeIds] = useState<string[]>([]);
@@ -574,55 +514,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toast, setToast] = useState<string | null>(null);
   const [toastVariant, setToastVariant] = useState<'success' | 'warning' | 'error'>('success');
 
-  // Sync cart to local storage (cart is local to device/shopping trip)
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify(cart));
   }, [cart]);
 
-  // Sync current user ID
   useEffect(() => {
-    if (currentUserId) {
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, currentUserId);
+    if (currentUserId && !LEGACY_USER_ID_SET.has(currentUserId)) {
+      if (localStorage.getItem(STORAGE_KEYS.REMEMBER_EXPIRES)) {
+        localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, currentUserId);
+      } else {
+        sessionStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, currentUserId);
+      }
     }
   }, [currentUserId]);
 
   // -------------------------------------------------------------
-  // FIREBASE INITIALIZATION & REAL-TIME SNAPSHOT LISTENERS
+  // FIRESTORE INITIALIZATION & REAL-TIME LISTENERS (CLEAN STATE)
   // -------------------------------------------------------------
   useEffect(() => {
-    // 1. Mandatory test connection check as per Skill directive
     testConnection();
 
-    // Guard to ensure initial seed runs at most once per session and only when authenticated
-    const seededCollections = new Set<string>();
+    // One-time cleanup of any legacy preloaded seed documents in Firestore
+    if (localStorage.getItem(STORAGE_KEYS.LEGACY_CLEANED) !== 'true') {
+      (async () => {
+        try {
+          for (const [colName, ids] of Object.entries(LEGACY_SEED_IDS)) {
+            for (const docId of ids) {
+              try {
+                await deleteDoc(doc(db, colName, docId));
+              } catch {
+                // Ignore permission errors (e.g., non-admin deleting legacy user docs)
+              }
+            }
+          }
+          localStorage.setItem(STORAGE_KEYS.LEGACY_CLEANED, 'true');
+        } catch {}
+      })();
+    }
 
-    const safeInitialSeed = async (collectionName: string, items: any[]) => {
-      if (seededCollections.has(collectionName)) return;
-      seededCollections.add(collectionName);
-
-      try {
-        for (const item of items) {
-          const docRef = doc(db, collectionName, item.id);
-          await setDoc(docRef, item, { merge: true });
-        }
-      } catch (err) {
-        console.info(`Initial Firestore sync info (${collectionName}):`, err);
-      }
-    };
-
-    // 2. Auth State Observer
     const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
-        setCurrentUserId(fbUser.uid);
-        setIsAuthenticated(true);
-        localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
-
-        // Ensure user document exists in Firestore
         try {
           const userRef = doc(db, 'users', fbUser.uid);
           const snap = await getDoc(userRef);
-          if (!snap.exists()) {
-            const isAdminEmail = fbUser.email === 'medilautaro06@gmail.com' || fbUser.email === 'admin@gusto.app';
+          if (snap.exists()) {
+            const existing = normalizeUser(snap.data());
+            if (existing.isBanned) {
+              await signOut(auth).catch(() => {});
+              setIsAuthenticated(false);
+              setCurrentUserId('');
+              localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+              sessionStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+              showToast('Tu cuenta ha sido suspendida por moderación.', 'error');
+              return;
+            }
+            setCurrentUserId(fbUser.uid);
+            setIsAuthenticated(true);
+            localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
+          } else {
+            const emailLower = (fbUser.email || '').toLowerCase();
+            const isAdminEmail = ADMIN_EMAILS.has(emailLower);
             const newProfile: UserProfile = {
               id: fbUser.uid,
               name: fbUser.displayName ?? fbUser.email?.split('@')[0] ?? 'Cocinero Gusto',
@@ -630,9 +581,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               lastName: fbUser.displayName?.split(' ').slice(1).join(' ') ?? '',
               gender: 'Prefiero no decirlo',
               username: (fbUser.email?.split('@')[0] ?? 'usuario').replace(/[^a-zA-Z0-9_]/g, ''),
-              email: fbUser.email ?? '',
+              email: emailLower,
               password: null as any,
-              avatar: fbUser.photoURL ?? '/assets/aistudio/default_avatar_b96d7689.jpg',
+              passwordHash: null,
+              avatar: fbUser.photoURL ?? DEFAULT_AVATAR,
               role: isAdminEmail ? 'admin' : 'usuario',
               bio: 'Miembro de la comunidad gastronómica Gusto.',
               specialties: ['Cocina Casera'],
@@ -640,152 +592,151 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               subprofiles: [],
               activeSubProfileId: null,
               followersCount: 0,
-              followingUserIds: ['user-mateo'],
+              followingUserIds: [],
               pinnedRecipeId: null,
               wishlistRecipeIds: [],
-              location: 'Argentina',
-              isBanned: false
+              location: 'CABA - Belgrano',
+              isBanned: false,
             };
             await setDoc(userRef, newProfile);
+            setCurrentUserId(fbUser.uid);
+            setIsAuthenticated(true);
+            localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
           }
         } catch (err) {
-          console.warn('Error reading or setting user doc in Firestore:', err);
+          console.warn('Error syncing authenticated user doc:', err);
         }
       }
     });
 
-    // 3. Recipes Snapshot Listener
-    const unsubRecipes = onSnapshot(collection(db, 'recipes'), (snapshot) => {
-      if (!snapshot.empty) {
-        const firestoreList = snapshot.docs.map(d => normalizeRecipe(d.data()));
-        const merged = mergeAllRecipes(firestoreList);
-        setRecipes(merged);
-        try {
-          localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(merged));
-        } catch {}
-      } else {
-        safeInitialSeed('recipes', INITIAL_RECIPES);
+    const unsubRecipes = onSnapshot(
+      collection(db, 'recipes'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => normalizeRecipe(d.data()))
+          .filter((r) => !LEGACY_SEED_IDS.recipes.includes(r.id));
+        setRecipes(list);
+        writeCache(STORAGE_KEYS.RECIPES_CACHE, list);
+        setIsFirebaseReady(true);
+      },
+      (error) => {
+        console.warn('Firestore recipes listener notice:', error);
+        setIsFirebaseReady(true);
       }
-      setIsFirebaseReady(true);
-    }, (error) => {
-      console.warn('Firestore recipes listener notice:', error);
-    });
+    );
 
-    // 4. Users Snapshot Listener (Always preserving INITIAL_USERS)
-    const unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
-      let firestoreList: UserProfile[] = [];
-      if (!snapshot.empty) {
-        firestoreList = snapshot.docs.map(d => d.data() as UserProfile);
-      } else {
-        safeInitialSeed('users', INITIAL_USERS);
+    const unsubUsers = onSnapshot(
+      collection(db, 'users'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => normalizeUser(d.data()))
+          .filter((u) => !LEGACY_USER_ID_SET.has(u.id));
+        usersSyncedRef.current = true;
+        setUsers(list);
+        writeCache(STORAGE_KEYS.USERS_CACHE, list);
+      },
+      (error) => {
+        console.warn('Firestore users listener notice:', error);
       }
-      try {
-        const cached: UserProfile[] = JSON.parse(localStorage.getItem('gusto_custom_users_cache') || '[]');
-        setUsers(mergeAllUsers(firestoreList, Array.isArray(cached) ? cached : []));
-      } catch {
-        setUsers(mergeAllUsers(firestoreList, []));
-      }
-    }, (error) => {
-      console.warn('Firestore users listener notice:', error);
-    });
+    );
 
-    // 5. Comments Snapshot Listener
-    const unsubComments = onSnapshot(collection(db, 'recipe_comments'), (snapshot) => {
-      if (!snapshot.empty) {
-        const firestoreList = snapshot.docs.map(d => normalizeComment(d.data()));
-        const merged = mergeAllComments(firestoreList);
-        setComments(merged);
-        try {
-          localStorage.setItem(STORAGE_KEYS.COMMENTS_CACHE, JSON.stringify(merged));
-        } catch {}
-      } else {
-        safeInitialSeed('recipe_comments', INITIAL_COMMENTS);
+    const unsubComments = onSnapshot(
+      collection(db, 'recipe_comments'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => normalizeComment(d.data()))
+          .filter((c) => !LEGACY_SEED_IDS.recipe_comments.includes(c.id));
+        setComments(list);
+        writeCache(STORAGE_KEYS.COMMENTS_CACHE, list);
+      },
+      (error) => {
+        console.warn('Firestore comments listener notice:', error);
       }
-    }, (error) => {
-      console.warn('Firestore comments listener notice:', error);
-    });
+    );
 
-    // 6. Forum Topics Snapshot Listener
-    const unsubTopics = onSnapshot(collection(db, 'forum_topics'), (snapshot) => {
-      if (!snapshot.empty) {
-        const firestoreList = snapshot.docs.map(d => d.data() as ForumTopic);
-        const merged = mergeAllTopics(firestoreList);
-        setForumTopics(merged);
-        try {
-          localStorage.setItem(STORAGE_KEYS.FORUM_TOPICS_CACHE, JSON.stringify(merged));
-        } catch {}
-      } else {
-        safeInitialSeed('forum_topics', INITIAL_FORUM_TOPICS);
+    const unsubTopics = onSnapshot(
+      collection(db, 'forum_topics'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => normalizeForumTopic(d.data()))
+          .filter((t) => !LEGACY_SEED_IDS.forum_topics.includes(t.id));
+        setForumTopics(list);
+        writeCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, list);
+      },
+      (error) => {
+        console.warn('Firestore forum topics listener notice:', error);
       }
-    }, (error) => {
-      console.warn('Firestore forum topics listener notice:', error);
-    });
+    );
 
-    // 7. Forum Replies Snapshot Listener
-    const unsubReplies = onSnapshot(collection(db, 'forum_replies'), (snapshot) => {
-      if (!snapshot.empty) {
-        const firestoreList = snapshot.docs.map(d => d.data() as ForumReply);
-        const merged = mergeAllReplies(firestoreList);
-        setForumReplies(merged);
-        try {
-          localStorage.setItem(STORAGE_KEYS.FORUM_REPLIES_CACHE, JSON.stringify(merged));
-        } catch {}
-      } else {
-        safeInitialSeed('forum_replies', INITIAL_FORUM_REPLIES);
+    const unsubReplies = onSnapshot(
+      collection(db, 'forum_replies'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => normalizeForumReply(d.data()))
+          .filter((r) => !LEGACY_SEED_IDS.forum_replies.includes(r.id));
+        setForumReplies(list);
+        writeCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, list);
+      },
+      (error) => {
+        console.warn('Firestore forum replies listener notice:', error);
       }
-    }, (error) => {
-      console.warn('Firestore forum replies listener notice:', error);
-    });
+    );
 
-    // 8. Moderation Reports Snapshot Listener
-    const unsubReports = onSnapshot(collection(db, 'moderation_reports'), (snapshot) => {
-      let firestoreList: ModerationReport[] = [];
-      if (!snapshot.empty) {
-        firestoreList = snapshot.docs.map(d => d.data() as ModerationReport);
+    const unsubReports = onSnapshot(
+      collection(db, 'moderation_reports'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => d.data() as ModerationReport)
+          .filter((r) => !LEGACY_SEED_IDS.moderation_reports.includes(r.id))
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setReports(list);
+        writeCache(STORAGE_KEYS.REPORTS_CACHE, list);
+      },
+      (error) => {
+        console.info('Firestore moderation reports notice:', error.message);
       }
-      try {
-        const cached: ModerationReport[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.REPORTS_CACHE) || '[]');
-        const merged = mergeAllReports(firestoreList, Array.isArray(cached) ? cached : []);
-        setReports(merged);
-        localStorage.setItem(STORAGE_KEYS.REPORTS_CACHE, JSON.stringify(merged));
-      } catch {
-        setReports(mergeAllReports(firestoreList, []));
-      }
-    }, (error) => {
-      console.info('Firestore moderation reports notice:', error.message);
-    });
+    );
 
-    // 9. Collections Snapshot Listener
-    const unsubCollections = onSnapshot(collection(db, 'recipe_collections'), (snapshot) => {
-      if (!snapshot.empty) {
-        const list = snapshot.docs.map(d => d.data() as RecipeCollection);
+    const unsubCollections = onSnapshot(
+      collection(db, 'recipe_collections'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => d.data() as RecipeCollection)
+          .filter((c) => !LEGACY_SEED_IDS.recipe_collections.includes(c.id));
         setCollections(list);
-      } else if (auth.currentUser) {
-        safeInitialSeed('recipe_collections', INITIAL_COLLECTIONS);
+        writeCache(STORAGE_KEYS.COLLECTIONS_CACHE, list);
+      },
+      (error) => {
+        console.warn('Firestore collections listener notice:', error);
       }
-    }, (error) => {
-      console.warn('Firestore collections listener notice:', error);
-    });
+    );
 
-    // 10. Notifications Snapshot Listener
-    const unsubNotifications = onSnapshot(collection(db, 'notifications'), (snapshot) => {
-      let firestoreList: AppNotification[] = [];
-      if (!snapshot.empty) {
-        firestoreList = snapshot.docs.map(d => d.data() as AppNotification);
-      } else {
-        safeInitialSeed('notifications', INITIAL_NOTIFICATIONS);
+    const unsubNotifications = onSnapshot(
+      collection(db, 'notifications'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => d.data() as AppNotification)
+          .filter((n) => !LEGACY_SEED_IDS.notifications.includes(n.id))
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setNotifications(list);
+        writeCache(STORAGE_KEYS.NOTIFICATIONS_CACHE, list);
+      },
+      (error) => {
+        console.info('Firestore notifications notice:', error.message);
       }
-      try {
-        const cached: AppNotification[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS_CACHE) || '[]');
-        const merged = mergeAllNotifications(firestoreList, Array.isArray(cached) ? cached : []);
-        setNotifications(merged);
-        localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS_CACHE, JSON.stringify(merged));
-      } catch {
-        setNotifications(mergeAllNotifications(firestoreList, []));
+    );
+
+    const unsubInventory = onSnapshot(
+      collection(db, 'store_inventory'),
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => normalizeStoreInventoryItem(d.data()));
+        setStoreInventory(list);
+        writeCache(STORAGE_KEYS.STORE_INVENTORY_CACHE, list);
+      },
+      (error) => {
+        console.info('Firestore store inventory notice:', error.message);
       }
-    }, (error) => {
-      console.info('Firestore notifications notice:', error.message);
-    });
+    );
 
     return () => {
       unsubAuth();
@@ -797,16 +748,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubReports();
       unsubCollections();
       unsubNotifications();
+      unsubInventory();
     };
   }, []);
 
-  const showToast = (msg: string, variant: 'success' | 'warning' | 'error' = 'success') => {
-    setToastVariant(variant);
-    setToast(msg);
-    setTimeout(() => {
-      setToast(prev => prev === msg ? null : prev);
-    }, variant === 'warning' || variant === 'error' ? 5000 : 4000);
-  };
+  // Validate active session against synced users (ban check / deleted profile)
+  useEffect(() => {
+    if (!usersSyncedRef.current || !isAuthenticated || !currentUserId) return;
+    const match = users.find((u) => u.id === currentUserId);
+    if (match?.isBanned) {
+      signOut(auth).catch(() => {});
+      setIsAuthenticated(false);
+      setCurrentUserId('');
+      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+      localStorage.removeItem(STORAGE_KEYS.REMEMBER_EXPIRES);
+      sessionStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+      showToast('Tu cuenta ha sido suspendida por moderación.', 'error');
+    } else if (!match && !auth.currentUser) {
+      setIsAuthenticated(false);
+      setCurrentUserId('');
+      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+      sessionStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+    }
+  }, [users, isAuthenticated, currentUserId]);
 
   const dispatchNotification = (data: Omit<AppNotification, 'id' | 'createdAt' | 'read'>) => {
     if (!data.userId) return;
@@ -816,11 +780,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString(),
       read: false,
     };
-    setNotifications(prev => {
-      const next = [notif, ...prev.filter(n => n.id !== notif.id)];
-      try {
-        localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS_CACHE, JSON.stringify(next));
-      } catch {}
+    setNotifications((prev) => {
+      const next = [notif, ...prev.filter((n) => n.id !== notif.id)];
+      writeCache(STORAGE_KEYS.NOTIFICATIONS_CACHE, next);
       return next;
     });
     setDoc(doc(db, 'notifications', notif.id), notif).catch((err) =>
@@ -836,9 +798,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     linkTarget?: string
   ) => {
     const followers = users.filter(
-      u => u.id !== actorId && Array.isArray(u.followingUserIds) && u.followingUserIds.includes(actorId)
+      (u) => u.id !== actorId && Array.isArray(u.followingUserIds) && u.followingUserIds.includes(actorId)
     );
-    followers.forEach(follower => {
+    followers.forEach((follower) => {
       dispatchNotification({
         userId: follower.id,
         title,
@@ -849,62 +811,116 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const rawCurrentUser = users.find(u => u.id === currentUserId) || users[0] || INITIAL_USERS[0];
-  const currentUser: UserProfile = normalizeUser(rawCurrentUser);
+  const matchedCurrentUser =
+    isAuthenticated && currentUserId
+      ? users.find((u) => u.id === currentUserId) || null
+      : null;
 
-  // Role quick switch
-  const switchUserRole = (role: UserRole) => {
-    const targetUser = users.find(u => u.role === role);
-    if (targetUser) {
-      setCurrentUserId(targetUser.id);
-      setIsAuthenticated(true);
-      localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
-      showToast(`Sesión cambiada a perfil: ${targetUser.name} (${targetUser.role.toUpperCase()})`);
+  const currentUser: UserProfile = matchedCurrentUser ? normalizeUser(matchedCurrentUser) : GUEST_USER;
+
+  // -------------------------------------------------------------
+  // RF-09: AUTOMATIC SCHEDULER FOR SCHEDULED RECIPES
+  // -------------------------------------------------------------
+  useEffect(() => {
+    const checkScheduledRecipes = () => {
+      const nowMs = Date.now();
+      const dueRecipes = recipes.filter(
+        (r) =>
+          r.status === 'scheduled' &&
+          r.scheduledPublishDate &&
+          !Number.isNaN(new Date(r.scheduledPublishDate).getTime()) &&
+          new Date(r.scheduledPublishDate).getTime() <= nowMs &&
+          !publishingScheduledRef.current.has(r.id)
+      );
+
+      if (dueRecipes.length === 0) return;
+
+      dueRecipes.forEach((target) => {
+        publishingScheduledRef.current.add(target.id);
+        const nowIso = new Date().toISOString();
+
+        setRecipes((prev) => {
+          const next = prev.map((r) =>
+            r.id === target.id
+              ? { ...r, status: 'published' as RecipeStatus, scheduledPublishDate: undefined, updatedAt: nowIso }
+              : r
+          );
+          writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
+          return next;
+        });
+
+        setDoc(
+          doc(db, 'recipes', target.id),
+          { status: 'published', scheduledPublishDate: null, updatedAt: nowIso },
+          { merge: true }
+        )
+          .then(() => {
+            dispatchNotification({
+              userId: target.authorId,
+              title: '¡Tu receta programada se ha publicado!',
+              message: `La receta "${target.title}" alcanzó su fecha programada y ya es pública.`,
+              type: 'scheduled_published',
+              linkTarget: target.id,
+            });
+            notifyFollowers(
+              target.authorId,
+              'Nueva receta publicada',
+              `${target.authorName} publicó la receta "${target.title}".`,
+              'scheduled_published',
+              target.id
+            );
+            showToast(`Publicación programada completada: "${target.title}" ya está visible.`);
+          })
+          .catch((err) => {
+            console.warn('Scheduled auto-publish error:', err);
+          })
+          .finally(() => {
+            publishingScheduledRef.current.delete(target.id);
+          });
+      });
+    };
+
+    checkScheduledRecipes();
+    const interval = setInterval(checkScheduledRecipes, 10000);
+    return () => clearInterval(interval);
+  }, [recipes, users]);
+
+  // -------------------------------------------------------------
+  // RF-02: AUTHENTICATION (GOOGLE + EMAIL/PASSWORD + LOGOUT)
+  // -------------------------------------------------------------
+  const persistSessionFlags = (uid: string, remember30Days: boolean) => {
+    setCurrentUserId(uid);
+    setIsAuthenticated(true);
+    localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
+    if (remember30Days) {
+      const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+      localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, uid);
+      localStorage.setItem(STORAGE_KEYS.REMEMBER_EXPIRES, expiresAt.toString());
+      sessionStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+    } else {
+      sessionStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, uid);
+      localStorage.removeItem(STORAGE_KEYS.REMEMBER_EXPIRES);
+      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
     }
   };
 
-  const selectSpecificUser = (userId: string) => {
-    const u = users.find(x => x.id === userId);
-    if (u) {
-      setCurrentUserId(u.id);
-      setIsAuthenticated(true);
-      localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
-      showToast(`Sesión activa: ${u.name}`);
-    }
-  };
-
-  // 1-Click login for preloaded seeder accounts
-  const quickLoginAsUser = (userId: string, remember30Days = true) => {
-    const target = users.find(u => u.id === userId);
-    if (target) {
-      setCurrentUserId(target.id);
-      setIsAuthenticated(true);
-      localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
-
-      if (remember30Days) {
-        const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
-        localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, target.id);
-        localStorage.setItem(STORAGE_KEYS.REMEMBER_EXPIRES, expiresAt.toString());
-      } else {
-        sessionStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, target.id);
-        localStorage.removeItem(STORAGE_KEYS.REMEMBER_EXPIRES);
-        localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
-      }
-      showToast(`¡Sesión iniciada con cuenta predeterminada: ${target.name}!`);
-    }
-  };
-
-  // Firebase Google Auth Login
-  const loginWithGoogle = async (): Promise<boolean> => {
+  const loginWithGoogle = async (): Promise<{ success: boolean; message?: string }> => {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       if (cred.user) {
         const fbUser = cred.user;
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
-        let profile = snap.exists() ? (snap.data() as UserProfile) : null;
+        let profile = snap.exists() ? normalizeUser(snap.data()) : null;
+        if (profile?.isBanned) {
+          await signOut(auth).catch(() => {});
+          const msg = 'Tu cuenta ha sido suspendida por moderación.';
+          showToast(msg, 'error');
+          return { success: false, message: msg };
+        }
         if (!profile) {
-          const isAdminEmail = fbUser.email === 'medilautaro06@gmail.com' || fbUser.email === 'admin@gusto.app';
+          const emailLower = (fbUser.email || '').toLowerCase();
+          const isAdminEmail = ADMIN_EMAILS.has(emailLower);
           profile = {
             id: fbUser.uid,
             name: fbUser.displayName ?? fbUser.email?.split('@')[0] ?? 'Cocinero Gusto',
@@ -912,9 +928,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             lastName: fbUser.displayName?.split(' ').slice(1).join(' ') ?? '',
             gender: 'Prefiero no decirlo',
             username: (fbUser.email?.split('@')[0] ?? 'usuario').replace(/[^a-zA-Z0-9_]/g, ''),
-            email: fbUser.email ?? '',
+            email: emailLower,
             password: null as any,
-            avatar: fbUser.photoURL ?? '/assets/aistudio/default_avatar_b96d7689.jpg',
+            passwordHash: null,
+            avatar: fbUser.photoURL ?? DEFAULT_AVATAR,
             role: isAdminEmail ? 'admin' : 'usuario',
             bio: 'Miembro activo de la comunidad gastronómica Gusto.',
             specialties: ['Cocina Casera'],
@@ -922,99 +939,167 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             subprofiles: [],
             activeSubProfileId: null,
             followersCount: 0,
-            followingUserIds: ['user-mateo'],
+            followingUserIds: [],
             pinnedRecipeId: null,
             wishlistRecipeIds: [],
-            location: 'Argentina',
-            isBanned: false
+            location: 'CABA - Belgrano',
+            isBanned: false,
           };
           await setDoc(userRef, profile);
         }
-        setCurrentUserId(fbUser.uid);
-        setIsAuthenticated(true);
-        localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
+        persistSessionFlags(fbUser.uid, true);
         showToast(`¡Bienvenido a Gusto, ${profile.name}!`);
-        return true;
+        return { success: true };
       }
-      return false;
+      return { success: false, message: 'No se pudo completar el inicio de sesión con Google.' };
     } catch (error: any) {
-      console.error('Google Sign-In Error:', error);
-      if (error?.code === 'auth/unauthorized-domain') {
-        showToast('Dominio web no autorizado para inicio de sesión con Google.');
-      } else if (error?.code === 'auth/popup-closed-by-user') {
-        showToast('Ventana de autenticación cerrada por el usuario.');
+      const code = error?.code || '';
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+      let msg = 'No se pudo completar el inicio de sesión con Google.';
+
+      if (code === 'auth/unauthorized-domain') {
+        msg = `El dominio actual (${currentHost}) no está autorizado para el acceso con Google. Agrega este dominio en la configuración de autenticación del proyecto o inicia sesión con correo y contraseña.`;
+        console.warn('Google Sign-In unauthorized domain:', currentHost);
+        showToast(msg, 'warning');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        msg = 'Ventana de autenticación cerrada antes de completar el ingreso.';
+        showToast(msg);
+      } else if (code === 'auth/popup-blocked') {
+        msg = 'El navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes o ingresa con tu correo y contraseña.';
+        console.warn('Google Sign-In popup blocked');
+        showToast(msg, 'warning');
       } else {
-        showToast('No se pudo completar el inicio de sesión con Google.');
+        console.warn('Google Sign-In notice:', code || error?.message);
+        showToast(msg, 'error');
       }
-      return false;
+      return { success: false, message: msg };
     }
   };
 
-  // Login with email and password
-  const loginUserWithPassword = (
+  const loginUserWithPassword = async (
     email: string,
     password: string,
     remember30Days = false
-  ): { success: boolean; message: string } => {
+  ): Promise<{ success: boolean; message: string }> => {
     const cleanEmail = email.trim().toLowerCase();
-    let found = users.find(u => u.email.toLowerCase() === cleanEmail);
+    if (!cleanEmail || !password) {
+      return { success: false, message: 'Ingresa tu correo electrónico y contraseña.' };
+    }
 
+    try {
+      await setPersistence(auth, remember30Days ? browserLocalPersistence : browserSessionPersistence);
+    } catch {}
+
+    // Look up user in Firestore by email
+    let found: UserProfile | undefined = users.find((u) => u.email.toLowerCase() === cleanEmail);
     if (!found) {
       try {
-        const cached: UserProfile[] = JSON.parse(localStorage.getItem('gusto_custom_users_cache') || '[]');
-        found = cached.find(u => u.email.toLowerCase() === cleanEmail);
+        const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
+        const snap = await getDocs(q);
+        if (!snap.empty) {
+          found = normalizeUser(snap.docs[0].data());
+        }
       } catch {}
     }
 
-    if (!found) {
-      found = INITIAL_USERS.find(u => u.email.toLowerCase() === cleanEmail);
-    }
-
-    if (!found) {
+    if (found?.isBanned) {
       return {
         success: false,
-        message: 'No existe ninguna cuenta registrada con este correo electrónico.'
+        message: 'Esta cuenta ha sido suspendida por el equipo de moderación.',
       };
     }
 
-    if (found.password && found.password !== password) {
-      return {
-        success: false,
-        message: 'La contraseña ingresada no es válida. Por favor verifica tus credenciales.'
-      };
+    // Attempt Auth signInWithEmailAndPassword first
+    try {
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      const uid = cred.user.uid;
+      const userSnap = await getDoc(doc(db, 'users', uid));
+      let activeProfile: UserProfile;
+      if (userSnap.exists()) {
+        activeProfile = normalizeUser(userSnap.data());
+      } else if (found) {
+        activeProfile = found;
+      } else {
+        const isAdminEmail = ADMIN_EMAILS.has(cleanEmail);
+        activeProfile = normalizeUser({
+          id: uid,
+          name: cred.user.displayName || cleanEmail.split('@')[0],
+          email: cleanEmail,
+          role: isAdminEmail ? 'admin' : 'usuario',
+          avatar: cred.user.photoURL || DEFAULT_AVATAR,
+          followingUserIds: [],
+          location: 'CABA - Belgrano',
+        });
+        await setDoc(doc(db, 'users', uid), activeProfile);
+      }
+
+      if (activeProfile.isBanned) {
+        await signOut(auth).catch(() => {});
+        return {
+          success: false,
+          message: 'Esta cuenta ha sido suspendida por el equipo de moderación.',
+        };
+      }
+
+      setUsers((prev) => {
+        const next = [activeProfile, ...prev.filter((u) => u.id !== activeProfile.id)];
+        writeCache(STORAGE_KEYS.USERS_CACHE, next);
+        return next;
+      });
+      persistSessionFlags(activeProfile.id, remember30Days);
+      showToast(`¡Bienvenido de vuelta, ${activeProfile.name}!`);
+      return { success: true, message: `Sesión iniciada como ${activeProfile.name}` };
+    } catch (authErr: any) {
+      const code = authErr?.code || '';
+      if (code === 'auth/too-many-requests') {
+        return {
+          success: false,
+          message: 'Demasiados intentos fallidos. Espera unos minutos antes de reintentar.',
+        };
+      }
+      if (code === 'auth/user-disabled') {
+        return {
+          success: false,
+          message: 'Esta cuenta ha sido deshabilitada.',
+        };
+      }
+
+      // Fallback verification against Firestore users collection (supports when Email/Password Auth provider is disabled or user doc was created directly in Firestore)
+      if (!found) {
+        return {
+          success: false,
+          message: 'No existe ninguna cuenta registrada con este correo electrónico.',
+        };
+      }
+
+      const inputHash = await hashPasswordSha256(password);
+      const hashMatches = Boolean(found.passwordHash && found.passwordHash === inputHash);
+      const legacyMatches = Boolean(found.password && found.password === password);
+
+      if (!hashMatches && !legacyMatches) {
+        return {
+          success: false,
+          message: 'La contraseña ingresada no es válida. Por favor verifica tus credenciales.',
+        };
+      }
+
+      if (!found.passwordHash && legacyMatches) {
+        setDoc(doc(db, 'users', found.id), { passwordHash: inputHash, password: null }, { merge: true }).catch(() => {});
+      }
+
+      persistSessionFlags(found.id, remember30Days);
+      showToast(`¡Bienvenido de vuelta, ${found.name}!`);
+      return { success: true, message: `Sesión iniciada como ${found.name}` };
     }
-
-    setCurrentUserId(found.id);
-    setIsAuthenticated(true);
-    localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
-
-    if (remember30Days) {
-      const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, found.id);
-      localStorage.setItem(STORAGE_KEYS.REMEMBER_EXPIRES, expiresAt.toString());
-    } else {
-      sessionStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, found.id);
-      localStorage.removeItem(STORAGE_KEYS.REMEMBER_EXPIRES);
-      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
-    }
-
-    showToast(`¡Bienvenido de vuelta, ${found.name}!`);
-    return { success: true, message: `Sesión iniciada como ${found.name}` };
   };
 
-  const loginUser = (email: string) => {
-    const res = loginUserWithPassword(email, 'password123', true);
-    return res.success;
-  };
-
-  // Register new user & persist in Firestore
-  const registerNewUser = (params: {
+  const registerNewUser = async (params: {
     firstName: string;
     lastName: string;
     email: string;
     gender: string;
     password: string;
-  }): { success: boolean; message: string } => {
+  }): Promise<{ success: boolean; message: string }> => {
     const cleanEmail = params.email.trim().toLowerCase();
     const cleanFirst = params.firstName.trim();
     const cleanLast = params.lastName.trim();
@@ -1023,83 +1108,148 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, message: 'Por favor completa todos los campos requeridos.' };
     }
 
-    const emailExists = users.some(u => u.email.toLowerCase() === cleanEmail);
-    if (emailExists) {
+    if (params.password.length < 6) {
       return {
         success: false,
-        message: 'Ya existe una cuenta registrada con este correo electrónico. Por favor inicia sesión.'
+        message: 'La contraseña debe tener al menos 6 caracteres.',
       };
     }
 
+    let emailExists = users.some((u) => u.email.toLowerCase() === cleanEmail);
+    if (!emailExists) {
+      try {
+        const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
+        const snap = await getDocs(q);
+        emailExists = !snap.empty;
+      } catch {}
+    }
+
+    if (emailExists) {
+      return {
+        success: false,
+        message: 'Ya existe una cuenta registrada con este correo electrónico. Por favor inicia sesión.',
+      };
+    }
+
+    let uid = `user-${Date.now()}`;
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+      uid = cred.user.uid;
+    } catch (authErr: any) {
+      const code = authErr?.code || '';
+      if (code === 'auth/email-already-in-use') {
+        return {
+          success: false,
+          message: 'Ya existe una cuenta registrada con este correo electrónico. Por favor inicia sesión.',
+        };
+      }
+      if (code === 'auth/invalid-email') {
+        return {
+          success: false,
+          message: 'El formato del correo electrónico no es válido.',
+        };
+      }
+      if (code === 'auth/weak-password') {
+        return {
+          success: false,
+          message: 'La contraseña es demasiado débil. Usa al menos 6 caracteres.',
+        };
+      }
+      // If email/password provider is disabled in project console, continue persisting account securely with SHA-256 hash in Firestore
+      if (code !== 'auth/operation-not-allowed') {
+        console.warn('Auth registration fallback to Firestore:', code);
+      }
+    }
+
+    const passwordHash = await hashPasswordSha256(params.password);
     const fullName = `${cleanFirst} ${cleanLast}`;
-    const cleanUsername = `${cleanFirst.toLowerCase().replace(/[^a-z0-9]/g, '')}_${cleanLast.toLowerCase().replace(/[^a-z0-9]/g, '')}` || `usuario_${Date.now()}`;
-    const avatar = '/assets/aistudio/default_avatar_b96d7689.jpg';
+    const baseUsername =
+      `${cleanFirst.toLowerCase().replace(/[^a-z0-9]/g, '')}_${cleanLast.toLowerCase().replace(/[^a-z0-9]/g, '')}` ||
+      `usuario_${Date.now()}`;
+    const usernameTaken = users.some((u) => u.username.toLowerCase() === baseUsername);
+    const cleanUsername = usernameTaken ? `${baseUsername}_${String(Date.now()).slice(-4)}` : baseUsername;
+    const isAdminEmail = ADMIN_EMAILS.has(cleanEmail);
 
     const newUser: UserProfile = {
-      id: `user-${Date.now()}`,
+      id: uid,
       name: fullName,
       firstName: cleanFirst,
       lastName: cleanLast,
-      gender: params.gender,
+      gender: params.gender || 'Prefiero no decirlo',
       username: cleanUsername,
       email: cleanEmail,
-      password: params.password,
-      avatar,
-      role: 'usuario',
+      password: null as any,
+      passwordHash,
+      avatar: DEFAULT_AVATAR,
+      role: isAdminEmail ? 'admin' : 'usuario',
       bio: 'Nuevo aficionado a la cocina y miembro activo de la comunidad Gusto.',
       specialties: ['Cocina Casera'],
       dietaryPreferences: [],
       subprofiles: [],
       activeSubProfileId: null,
       followersCount: 0,
-      followingUserIds: ['user-mateo', 'user-lucia'],
+      followingUserIds: [],
       pinnedRecipeId: null,
       wishlistRecipeIds: [],
-      location: 'Argentina',
+      location: 'CABA - Belgrano',
       isBanned: false,
     };
 
-    // Save locally
     try {
-      const cached = JSON.parse(localStorage.getItem('gusto_custom_users_cache') || '[]');
-      localStorage.setItem('gusto_custom_users_cache', JSON.stringify([...cached.filter((u: any) => u.email.toLowerCase() !== cleanEmail), newUser]));
-    } catch {}
+      await setDoc(doc(db, 'users', newUser.id), newUser);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${newUser.id}`);
+    }
 
-    setUsers(prev => mergeAllUsers(prev, [newUser]));
-    setCurrentUserId(newUser.id);
-    setIsAuthenticated(true);
-    localStorage.removeItem(STORAGE_KEYS.IS_LOGGED_OUT);
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, newUser.id);
-    sessionStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, newUser.id);
+    setUsers((prev) => {
+      const next = [newUser, ...prev.filter((u) => u.id !== newUser.id)];
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
+    persistSessionFlags(newUser.id, true);
 
-    // Save to Firestore with non-blocking error handler
-    setDoc(doc(db, 'users', newUser.id), newUser).catch((err) =>
-      console.warn('Firestore register notice:', err)
-    );
-
-    showToast(`¡Cuenta creada con éxito! Bienvenido a Gusto, ${cleanFirst} (Rol: Usuario).`);
+    showToast(`¡Cuenta creada con éxito! Bienvenido a Gusto, ${cleanFirst}.`);
     return { success: true, message: 'Usuario registrado con éxito.' };
   };
 
-  const registerUser = (name: string, email: string, role: UserRole) => {
-    const parts = name.trim().split(' ');
-    const firstName = parts[0] || 'Usuario';
-    const lastName = parts.slice(1).join(' ') || 'Gusto';
-    registerNewUser({
-      firstName,
-      lastName,
-      email,
-      gender: 'Prefiero no decirlo',
-      password: 'password123'
-    });
-    if (role !== 'usuario') {
-      updateUserRole(currentUserId, role);
+  const requestPasswordReset = async (
+    email: string
+  ): Promise<{ success: boolean; message: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, message: 'Ingresa un correo electrónico válido.' };
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return {
+        success: true,
+        message: `Enlace de recuperación enviado a ${cleanEmail}. Revisa tu bandeja de entrada.`,
+      };
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/user-not-found') {
+        return {
+          success: false,
+          message: 'No encontramos una cuenta asociada a ese correo electrónico.',
+        };
+      }
+      if (code === 'auth/invalid-email') {
+        return { success: false, message: 'El correo electrónico ingresado no es válido.' };
+      }
+      return {
+        success: true,
+        message: `Si existe una cuenta asociada a ${cleanEmail}, recibirás instrucciones de recuperación.`,
+      };
     }
   };
 
   const updateUserRole = (userId: string, newRole: UserRole) => {
-    setUsers(prev => prev.map(u => (u.id === userId ? { ...u, role: newRole } : u)));
-    const targetUser = users.find(u => u.id === userId);
+    setUsers((prev) => {
+      const next = prev.map((u) => (u.id === userId ? { ...u, role: newRole } : u));
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
+    const targetUser = users.find((u) => u.id === userId);
     setDoc(doc(db, 'users', userId), { role: newRole }, { merge: true }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`)
     );
@@ -1118,86 +1268,159 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     signOut(auth).catch(console.error);
     setIsAuthenticated(false);
     setCurrentUserId('');
+    setCart([]);
+    setComparingRecipeIds([]);
     localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
     localStorage.removeItem(STORAGE_KEYS.REMEMBER_EXPIRES);
+    localStorage.removeItem(STORAGE_KEYS.CART);
     sessionStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
     localStorage.setItem(STORAGE_KEYS.IS_LOGGED_OUT, 'true');
     showToast('Sesión cerrada correctamente. Hasta pronto.');
   };
 
+  // -------------------------------------------------------------
+  // RF-03: PROFILE & SUB-PROFILES
+  // -------------------------------------------------------------
   const updateUserProfile = (data: Partial<UserProfile>) => {
+    if (!isAuthenticated || !currentUserId) {
+      promptAuthRequired('Inicia sesión para actualizar tu perfil.');
+      return;
+    }
     const updated = normalizeUser({ ...currentUser, ...data });
-    setUsers(prev => prev.map(u => u.id === currentUser.id ? updated : u));
+    setUsers((prev) => {
+      const next = prev.map((u) => (u.id === currentUser.id ? updated : u));
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
 
-    try {
-      const cached: UserProfile[] = JSON.parse(localStorage.getItem('gusto_custom_users_cache') || '[]');
-      const updatedCache = [...cached.filter(u => u.id !== currentUser.id), updated];
-      localStorage.setItem('gusto_custom_users_cache', JSON.stringify(updatedCache));
-    } catch {}
-
-    setDoc(doc(db, 'users', currentUser.id), data, { merge: true }).catch((err) =>
-      console.warn('Firestore updateUserProfile notice:', err)
+    setDoc(doc(db, 'users', currentUser.id), { ...data, updatedAt: new Date().toISOString() }, { merge: true }).catch((err) =>
+      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`)
     );
     showToast('Perfil actualizado con éxito.');
   };
 
+  const updateUserLocation = (location: string) => {
+    const normalized = normalizeZone(location);
+    if (!isAuthenticated || !currentUserId) return;
+    setUsers((prev) => {
+      const next = prev.map((u) => (u.id === currentUser.id ? { ...u, location: normalized } : u));
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
+    setDoc(doc(db, 'users', currentUser.id), { location: normalized }, { merge: true }).catch((err) =>
+      console.warn('Firestore updateUserLocation notice:', err)
+    );
+  };
+
   const addSubProfile = (name: string, relation: string, dietaryRestrictions: DietaryTag[]) => {
+    if (!isAuthenticated) {
+      promptAuthRequired('Inicia sesión para crear subperfiles.');
+      return;
+    }
+    const maxSubProfiles = currentUser.role === 'usuario' ? 1 : 10;
+    const currentCount = (currentUser.subprofiles || []).length;
+    if (currentCount >= maxSubProfiles) {
+      showToast(
+        currentUser.role === 'usuario'
+          ? 'Tu plan Estándar permite hasta 1 subperfil. Activa Chef Premium para gestionar hasta 10.'
+          : 'Alcanzaste el límite máximo de 10 subperfiles familiares.',
+        'warning'
+      );
+      return;
+    }
+
     const newSub: SubProfile = {
       id: `sub-${Date.now()}`,
-      name,
-      relation,
+      name: name.trim(),
+      relation: relation.trim() || 'Familiar',
       avatarColor: 'bg-amber-600',
-      dietaryRestrictions
+      dietaryRestrictions,
     };
     const nextSubs = [...(currentUser.subprofiles || []), newSub];
-    setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, subprofiles: nextSubs } : u));
+    setUsers((prev) => {
+      const next = prev.map((u) => (u.id === currentUser.id ? { ...u, subprofiles: nextSubs } : u));
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
     setDoc(doc(db, 'users', currentUser.id), { subprofiles: nextSubs }, { merge: true }).catch((err) =>
-      console.warn('Firestore addSubProfile notice:', err)
+      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`)
     );
-    showToast(`Subperfil familiar "${name}" agregado.`);
+    showToast(`Subperfil familiar "${newSub.name}" agregado.`);
+  };
+
+  const deleteSubProfile = (subProfileId: string) => {
+    if (!isAuthenticated) return;
+    const nextSubs = (currentUser.subprofiles || []).filter((s) => s.id !== subProfileId);
+    const nextActive = currentUser.activeSubProfileId === subProfileId ? null : currentUser.activeSubProfileId ?? null;
+
+    setUsers((prev) => {
+      const next = prev.map((u) =>
+        u.id === currentUser.id ? { ...u, subprofiles: nextSubs, activeSubProfileId: nextActive } : u
+      );
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
+    setDoc(
+      doc(db, 'users', currentUser.id),
+      { subprofiles: nextSubs, activeSubProfileId: nextActive },
+      { merge: true }
+    ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`));
+    showToast('Subperfil eliminado.');
   };
 
   const switchActiveSubProfile = (subProfileId: string | null) => {
-    setUsers(prev => prev.map(u => (u.id === currentUser.id ? { ...u, activeSubProfileId: subProfileId } : u)));
+    if (!isAuthenticated) return;
+    setUsers((prev) => {
+      const next = prev.map((u) => (u.id === currentUser.id ? { ...u, activeSubProfileId: subProfileId } : u));
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
     setDoc(doc(db, 'users', currentUser.id), { activeSubProfileId: subProfileId }, { merge: true }).catch((err) =>
       console.warn('Firestore switchActiveSubProfile notice:', err)
     );
     if (subProfileId) {
-      const sub = (currentUser.subprofiles || []).find(s => s.id === subProfileId);
-      showToast(`Filtros adaptados al subperfil: ${sub?.name}`);
+      const sub = (currentUser.subprofiles || []).find((s) => s.id === subProfileId);
+      showToast(`Filtros adaptados al subperfil: ${sub?.name || 'Seleccionado'}`);
     } else {
       showToast('Restaurado a perfil principal.');
     }
   };
 
-  const requestPasswordReset = (email: string) => {
-    return {
-      success: true,
-      message: `Enlace seguro de restablecimiento enviado a ${email}.`
-    };
-  };
-
+  // -------------------------------------------------------------
+  // RF-19: FOLLOW / UNFOLLOW PROFILES
+  // -------------------------------------------------------------
   const followUserToggle = (targetUserId: string) => {
+    if (!isAuthenticated) {
+      promptAuthRequired('Inicia sesión para seguir a otros cocineros.');
+      return;
+    }
+    if (targetUserId === currentUser.id) return;
+
     const currentFollowing = currentUser.followingUserIds || [];
     const isFollowing = currentFollowing.includes(targetUserId);
     const nextFollowing = isFollowing
-      ? currentFollowing.filter(id => id !== targetUserId)
+      ? currentFollowing.filter((id) => id !== targetUserId)
       : [...currentFollowing, targetUserId];
 
-    const targetUser = users.find(u => u.id === targetUserId);
+    const targetUser = users.find((u) => u.id === targetUserId);
     const nextFollowersCount = targetUser
-      ? (isFollowing ? Math.max(0, targetUser.followersCount - 1) : targetUser.followersCount + 1)
+      ? isFollowing
+        ? Math.max(0, targetUser.followersCount - 1)
+        : targetUser.followersCount + 1
       : 0;
 
-    setUsers(prev => prev.map(u => {
-      if (u.id === currentUser.id) return { ...u, followingUserIds: nextFollowing };
-      if (u.id === targetUserId) return { ...u, followersCount: nextFollowersCount };
-      return u;
-    }));
+    setUsers((prev) => {
+      const next = prev.map((u) => {
+        if (u.id === currentUser.id) return { ...u, followingUserIds: nextFollowing };
+        if (u.id === targetUserId) return { ...u, followersCount: nextFollowersCount };
+        return u;
+      });
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
 
-    // Persist in Firestore with safe catch
     setDoc(doc(db, 'users', currentUser.id), { followingUserIds: nextFollowing }, { merge: true }).catch((err) =>
-      console.warn('Firestore followUserToggle notice:', err)
+      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`)
     );
     setDoc(doc(db, 'users', targetUserId), { followersCount: nextFollowersCount }, { merge: true }).catch((err) =>
       console.warn('Firestore followUserToggle target notice:', err)
@@ -1219,9 +1442,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // -------------------------------------------------------------
-  // RECIPES OPERATIONS (FIRESTORE PERSISTENT)
+  // RECIPES OPERATIONS (RF-08, RF-09, RF-12, RF-14, RF-15)
   // -------------------------------------------------------------
-  const createRecipe = (recipeData: Omit<Recipe, 'id' | 'createdAt' | 'updatedAt' | 'likesCount' | 'dislikesCount' | 'likedUserIds' | 'dislikedUserIds' | 'commentsCount'>) => {
+  const createRecipe = (
+    recipeData: Omit<
+      Recipe,
+      'id' | 'createdAt' | 'updatedAt' | 'likesCount' | 'dislikesCount' | 'likedUserIds' | 'dislikedUserIds' | 'commentsCount'
+    >
+  ) => {
+    if (!isAuthenticated) {
+      promptAuthRequired('Inicia sesión para crear y publicar recetas.');
+      return '';
+    }
     const newId = `rec-${Date.now()}`;
     const now = new Date().toISOString();
     const newRecipe: Recipe = {
@@ -1235,18 +1467,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dislikesCount: 0,
       likedUserIds: [],
       dislikedUserIds: [],
-      commentsCount: 0
+      commentsCount: 0,
     };
 
-    setRecipes(prev => {
+    setRecipes((prev) => {
       const next = [newRecipe, ...prev];
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
       return next;
     });
 
-    // Persist in Firestore
     setDoc(doc(db, 'recipes', newId), newRecipe).catch((err) =>
       handleFirestoreError(err, OperationType.CREATE, `recipes/${newId}`)
     );
@@ -1276,18 +1505,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateRecipe = (id: string, recipeData: Partial<Recipe>): boolean => {
-    const target = recipes.find(r => r.id === id);
+    const target = recipes.find((r) => r.id === id);
     if (!target) {
       showToast('La receta que intentas modificar no existe o ha sido eliminada.');
       return false;
     }
 
     const isAuthor = target.authorId === currentUser.id;
-    const isCoAuthor = Boolean(target.coAuthors && target.coAuthors.some(ca =>
-      ca.toLowerCase().includes(currentUser.name.toLowerCase()) ||
-      ca.toLowerCase().includes(currentUser.username.toLowerCase()) ||
-      (ca.startsWith('@') && ca.slice(1).toLowerCase() === currentUser.username.toLowerCase())
-    ));
+    const isCoAuthor = Boolean(
+      target.coAuthors &&
+        target.coAuthors.some(
+          (ca) =>
+            ca.toLowerCase().includes(currentUser.name.toLowerCase()) ||
+            ca.toLowerCase().includes(currentUser.username.toLowerCase()) ||
+            (ca.startsWith('@') && ca.slice(1).toLowerCase() === currentUser.username.toLowerCase())
+        )
+    );
     const isStaff = currentUser.role === 'admin' || currentUser.role === 'editor';
     const canEdit = isAuthor || isCoAuthor || isStaff;
 
@@ -1309,25 +1542,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         likedUserIds: target.likedUserIds,
         dislikedUserIds: target.dislikedUserIds,
         commentsCount: target.commentsCount,
-        status: isStaff && sanitizedData.status ? sanitizedData.status : 'published'
+        status: isStaff && sanitizedData.status ? sanitizedData.status : 'published',
       };
     }
 
     const updatedRecipe: Recipe = {
       ...target,
       ...sanitizedData,
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
     };
 
-    setRecipes(prev => {
-      const next = prev.map(r => r.id === id ? updatedRecipe : r);
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(next));
-      } catch {}
+    setRecipes((prev) => {
+      const next = prev.map((r) => (r.id === id ? updatedRecipe : r));
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
       return next;
     });
 
-    // Persist in Firestore
     setDoc(doc(db, 'recipes', id), updatedRecipe, { merge: true }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `recipes/${id}`)
     );
@@ -1336,36 +1566,88 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
+  // RF-12: Completely delete a published recipe and cascade cleanup in Firestore
   const deleteRecipe = (id: string) => {
-    const target = recipes.find(r => r.id === id);
+    const target = recipes.find((r) => r.id === id);
     if (!target) {
       showToast('La receta solicitada no existe o ya ha sido eliminada.');
       return false;
     }
 
-    const canDelete = currentUser.role === 'admin' || currentUser.role === 'editor' || target.authorId === currentUser.id;
+    const canDelete =
+      currentUser.role === 'admin' || currentUser.role === 'editor' || target.authorId === currentUser.id;
     if (!canDelete) {
       showToast('No tienes permisos suficientes para eliminar esta receta.');
       return false;
     }
 
-    setRecipes(prev => {
-      const next = prev.filter(r => r.id !== id);
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(next));
-      } catch {}
+    setRecipes((prev) => {
+      const next = prev.filter((r) => r.id !== id);
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
       return next;
     });
-    setCart(prev => prev.filter(c => c.recipeId !== id));
-    setComparingRecipeIds(prev => prev.filter(cid => cid !== id));
-    setComments(prev => prev.filter(c => c.recipeId !== id));
+    setCart((prev) => prev.filter((c) => c.recipeId !== id));
+    setComparingRecipeIds((prev) => prev.filter((cid) => cid !== id));
+    setComments((prev) => {
+      const next = prev.filter((c) => c.recipeId !== id);
+      writeCache(STORAGE_KEYS.COMMENTS_CACHE, next);
+      return next;
+    });
+    setUsers((prev) => {
+      const next = prev.map((u) => ({
+        ...u,
+        wishlistRecipeIds: (u.wishlistRecipeIds || []).filter((rid) => rid !== id),
+        pinnedRecipeId: u.pinnedRecipeId === id ? null : u.pinnedRecipeId,
+      }));
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
+    setCollections((prev) => {
+      const next = prev.map((col) => ({
+        ...col,
+        recipeIds: col.recipeIds.filter((rid) => rid !== id),
+      }));
+      writeCache(STORAGE_KEYS.COLLECTIONS_CACHE, next);
+      return next;
+    });
 
-    // Delete in Firestore
+    // Cascade delete in Firestore
     deleteDoc(doc(db, 'recipes', id)).catch((err) =>
       handleFirestoreError(err, OperationType.DELETE, `recipes/${id}`)
     );
 
-    showToast(`Receta "${target.title}" eliminada de la base de datos.`);
+    getDocs(query(collection(db, 'recipe_comments'), where('recipeId', '==', id)))
+      .then((snap) => {
+        snap.docs.forEach((d) => {
+          deleteDoc(doc(db, 'recipe_comments', d.id)).catch(console.warn);
+        });
+      })
+      .catch(console.warn);
+
+    users
+      .filter((u) => (u.wishlistRecipeIds || []).includes(id) || u.pinnedRecipeId === id)
+      .forEach((u) => {
+        setDoc(
+          doc(db, 'users', u.id),
+          {
+            wishlistRecipeIds: (u.wishlistRecipeIds || []).filter((rid) => rid !== id),
+            pinnedRecipeId: u.pinnedRecipeId === id ? null : u.pinnedRecipeId ?? null,
+          },
+          { merge: true }
+        ).catch(console.warn);
+      });
+
+    collections
+      .filter((col) => col.recipeIds.includes(id))
+      .forEach((col) => {
+        setDoc(
+          doc(db, 'recipe_collections', col.id),
+          { recipeIds: col.recipeIds.filter((rid) => rid !== id) },
+          { merge: true }
+        ).catch(console.warn);
+      });
+
+    showToast(`Receta "${target.title}" eliminada completamente.`);
     return true;
   };
 
@@ -1374,7 +1656,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       promptAuthRequired('Debes iniciar sesión para gestionar recetas fijadas.');
       return;
     }
-    const target = recipes.find(r => r.id === recipeId);
+    const target = recipes.find((r) => r.id === recipeId);
     if (!target) return;
 
     const isStaff = currentUser.role === 'editor' || currentUser.role === 'admin';
@@ -1385,7 +1667,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const nextState = !target.isPinned;
     if (nextState) {
-      const currentPinnedCount = recipes.filter(r => r.isPinned).length;
+      const currentPinnedCount = recipes.filter((r) => r.isPinned).length;
       if (currentPinnedCount >= 3) {
         showToast(
           'Ya hay 3 recetas fijadas (máximo permitido). Desfija una receta existente para poder fijar otra.',
@@ -1395,11 +1677,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    setRecipes(prev => {
-      const next = prev.map(r => r.id === recipeId ? { ...r, isPinned: nextState } : r);
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(next));
-      } catch {}
+    setRecipes((prev) => {
+      const next = prev.map((r) => (r.id === recipeId ? { ...r, isPinned: nextState } : r));
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
       return next;
     });
     setDoc(doc(db, 'recipes', recipeId), { isPinned: nextState }, { merge: true }).catch((err) =>
@@ -1409,24 +1689,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast(nextState ? 'Receta fijada al inicio del catálogo.' : 'Receta desfijada del catálogo.');
   };
 
+  // RF-14: Like recipe
   const toggleLikeRecipe = (recipeId: string) => {
     if (!isAuthenticated) {
       promptAuthRequired('Inicia sesión para valorar recetas.');
       return;
     }
-    const targetRecipe = recipes.find(r => r.id === recipeId);
+    const targetRecipe = recipes.find((r) => r.id === recipeId);
     const wasAlreadyLiked = targetRecipe ? (targetRecipe.likedUserIds || []).includes(currentUser.id) : false;
 
     let updatedRecipe: Recipe | null = null;
-    setRecipes(prev => {
-      const next = prev.map(r => {
+    setRecipes((prev) => {
+      const next = prev.map((r) => {
         if (r.id !== recipeId) return r;
-        const baseLikes = typeof r.baseLikes === 'number'
-          ? r.baseLikes
-          : Math.max(0, (r.likesCount || 0) - (r.likedUserIds || []).length);
-        const baseDislikes = typeof r.baseDislikes === 'number'
-          ? r.baseDislikes
-          : Math.max(0, (r.dislikesCount || 0) - (r.dislikedUserIds || []).length);
+        const baseLikes =
+          typeof r.baseLikes === 'number'
+            ? r.baseLikes
+            : Math.max(0, (r.likesCount || 0) - (r.likedUserIds || []).length);
+        const baseDislikes =
+          typeof r.baseDislikes === 'number'
+            ? r.baseDislikes
+            : Math.max(0, (r.dislikesCount || 0) - (r.dislikedUserIds || []).length);
         const likedList = r.likedUserIds || [];
         const dislikedList = r.dislikedUserIds || [];
         const isLiked = likedList.includes(currentUser.id);
@@ -1435,10 +1718,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let nextDisliked = [...dislikedList];
 
         if (isLiked) {
-          nextLiked = nextLiked.filter(id => id !== currentUser.id);
+          nextLiked = nextLiked.filter((id) => id !== currentUser.id);
         } else {
           nextLiked.push(currentUser.id);
-          nextDisliked = nextDisliked.filter(id => id !== currentUser.id);
+          nextDisliked = nextDisliked.filter((id) => id !== currentUser.id);
         }
 
         updatedRecipe = {
@@ -1448,28 +1731,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           likesCount: baseLikes + nextLiked.length,
           dislikesCount: baseDislikes + nextDisliked.length,
           likedUserIds: nextLiked,
-          dislikedUserIds: nextDisliked
+          dislikedUserIds: nextDisliked,
         };
         return updatedRecipe;
       });
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
       return next;
     });
 
     if (updatedRecipe) {
       const rec = updatedRecipe as Recipe;
-      setDoc(doc(db, 'recipes', recipeId), {
-        baseLikes: rec.baseLikes,
-        baseDislikes: rec.baseDislikes,
-        likesCount: rec.likesCount,
-        dislikesCount: rec.dislikesCount,
-        likedUserIds: rec.likedUserIds,
-        dislikedUserIds: rec.dislikedUserIds
-      }, { merge: true }).catch((err) =>
-        handleFirestoreError(err, OperationType.UPDATE, `recipes/${recipeId}`)
-      );
+      setDoc(
+        doc(db, 'recipes', recipeId),
+        {
+          baseLikes: rec.baseLikes,
+          baseDislikes: rec.baseDislikes,
+          likesCount: rec.likesCount,
+          dislikesCount: rec.dislikesCount,
+          likedUserIds: rec.likedUserIds,
+          dislikedUserIds: rec.dislikedUserIds,
+        },
+        { merge: true }
+      ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `recipes/${recipeId}`));
     }
 
     if (!wasAlreadyLiked) {
@@ -1488,21 +1771,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  // RF-15: Dislike recipe
   const toggleDislikeRecipe = (recipeId: string) => {
     if (!isAuthenticated) {
       promptAuthRequired('Inicia sesión para valorar recetas.');
       return;
     }
+    const targetRecipe = recipes.find((r) => r.id === recipeId);
+    const wasAlreadyDisliked = targetRecipe
+      ? (targetRecipe.dislikedUserIds || []).includes(currentUser.id)
+      : false;
+
     let updatedRecipe: Recipe | null = null;
-    setRecipes(prev => {
-      const next = prev.map(r => {
+    setRecipes((prev) => {
+      const next = prev.map((r) => {
         if (r.id !== recipeId) return r;
-        const baseLikes = typeof r.baseLikes === 'number'
-          ? r.baseLikes
-          : Math.max(0, (r.likesCount || 0) - (r.likedUserIds || []).length);
-        const baseDislikes = typeof r.baseDislikes === 'number'
-          ? r.baseDislikes
-          : Math.max(0, (r.dislikesCount || 0) - (r.dislikedUserIds || []).length);
+        const baseLikes =
+          typeof r.baseLikes === 'number'
+            ? r.baseLikes
+            : Math.max(0, (r.likesCount || 0) - (r.likedUserIds || []).length);
+        const baseDislikes =
+          typeof r.baseDislikes === 'number'
+            ? r.baseDislikes
+            : Math.max(0, (r.dislikesCount || 0) - (r.dislikedUserIds || []).length);
         const likedList = r.likedUserIds || [];
         const dislikedList = r.dislikedUserIds || [];
         const isDisliked = dislikedList.includes(currentUser.id);
@@ -1511,10 +1802,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let nextDisliked = [...dislikedList];
 
         if (isDisliked) {
-          nextDisliked = nextDisliked.filter(id => id !== currentUser.id);
+          nextDisliked = nextDisliked.filter((id) => id !== currentUser.id);
         } else {
           nextDisliked.push(currentUser.id);
-          nextLiked = nextLiked.filter(id => id !== currentUser.id);
+          nextLiked = nextLiked.filter((id) => id !== currentUser.id);
         }
 
         updatedRecipe = {
@@ -1524,48 +1815,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           likesCount: baseLikes + nextLiked.length,
           dislikesCount: baseDislikes + nextDisliked.length,
           likedUserIds: nextLiked,
-          dislikedUserIds: nextDisliked
+          dislikedUserIds: nextDisliked,
         };
         return updatedRecipe;
       });
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
       return next;
     });
 
     if (updatedRecipe) {
       const rec = updatedRecipe as Recipe;
-      setDoc(doc(db, 'recipes', recipeId), {
-        baseLikes: rec.baseLikes,
-        baseDislikes: rec.baseDislikes,
-        likesCount: rec.likesCount,
-        dislikesCount: rec.dislikesCount,
-        likedUserIds: rec.likedUserIds,
-        dislikedUserIds: rec.dislikedUserIds
-      }, { merge: true }).catch((err) =>
-        handleFirestoreError(err, OperationType.UPDATE, `recipes/${recipeId}`)
-      );
+      setDoc(
+        doc(db, 'recipes', recipeId),
+        {
+          baseLikes: rec.baseLikes,
+          baseDislikes: rec.baseDislikes,
+          likesCount: rec.likesCount,
+          dislikesCount: rec.dislikesCount,
+          likedUserIds: rec.likedUserIds,
+          dislikedUserIds: rec.dislikedUserIds,
+        },
+        { merge: true }
+      ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `recipes/${recipeId}`));
     }
+
+    showToast(wasAlreadyDisliked ? 'Voto negativo retirado.' : 'Voto negativo registrado.');
   };
 
   const publishScheduledNow = (recipeId: string) => {
-    const target = recipes.find(r => r.id === recipeId);
+    const target = recipes.find((r) => r.id === recipeId);
     if (!target) return;
     if (target.authorId !== currentUser.id && currentUser.role !== 'admin' && currentUser.role !== 'editor') {
       showToast('Solo el autor o moderadores pueden publicar esta receta programada.');
       return;
     }
 
-    setRecipes(prev => {
-      const next = prev.map(r => r.id === recipeId ? { ...r, status: 'published' as RecipeStatus, scheduledPublishDate: undefined } : r);
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(next));
-      } catch {}
+    setRecipes((prev) => {
+      const next = prev.map((r) =>
+        r.id === recipeId ? { ...r, status: 'published' as RecipeStatus, scheduledPublishDate: undefined } : r
+      );
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
       return next;
     });
-    setDoc(doc(db, 'recipes', recipeId), { status: 'published', scheduledPublishDate: null }, { merge: true }).catch((err) =>
-      handleFirestoreError(err, OperationType.UPDATE, `recipes/${recipeId}`)
+    setDoc(doc(db, 'recipes', recipeId), { status: 'published', scheduledPublishDate: null }, { merge: true }).catch(
+      (err) => handleFirestoreError(err, OperationType.UPDATE, `recipes/${recipeId}`)
     );
 
     dispatchNotification({
@@ -1586,27 +1879,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const changeRecipeStatus = (recipeId: string, newStatus: RecipeStatus, scheduledDate?: string) => {
-    const target = recipes.find(r => r.id === recipeId);
+    const target = recipes.find((r) => r.id === recipeId);
     if (!target) return;
 
-    setRecipes(prev => {
-      const next = prev.map(r => r.id === recipeId ? {
-        ...r,
-        status: newStatus,
-        scheduledPublishDate: scheduledDate ? new Date(scheduledDate).toISOString() : undefined
-      } : r);
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECIPES_CACHE, JSON.stringify(next));
-      } catch {}
+    const scheduledIso = scheduledDate ? new Date(scheduledDate).toISOString() : undefined;
+
+    setRecipes((prev) => {
+      const next = prev.map((r) =>
+        r.id === recipeId
+          ? {
+              ...r,
+              status: newStatus,
+              scheduledPublishDate: scheduledIso,
+            }
+          : r
+      );
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
       return next;
     });
 
-    setDoc(doc(db, 'recipes', recipeId), {
-      status: newStatus,
-      scheduledPublishDate: scheduledDate ? new Date(scheduledDate).toISOString() : null
-    }, { merge: true }).catch((err) =>
-      handleFirestoreError(err, OperationType.UPDATE, `recipes/${recipeId}`)
-    );
+    setDoc(
+      doc(db, 'recipes', recipeId),
+      {
+        status: newStatus,
+        scheduledPublishDate: scheduledIso ?? null,
+      },
+      { merge: true }
+    ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `recipes/${recipeId}`));
 
     const statusLabel = newStatus === 'published' ? 'Publicada' : newStatus === 'scheduled' ? 'Programada' : 'Borrador';
     dispatchNotification({
@@ -1630,7 +1929,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // -------------------------------------------------------------
-  // COMMENTS & RATINGS (FIRESTORE PERSISTENT)
+  // RF-10: COMMENTS & REPLIES (FIRESTORE PERSISTENT)
   // -------------------------------------------------------------
   const addComment = (recipeId: string, content: string, parentCommentId?: string) => {
     if (!isAuthenticated) {
@@ -1651,33 +1950,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       baseDislikes: 0,
       likedUserIds: [],
       dislikedUserIds: [],
-      parentCommentId: parentCommentId || null as any
+      parentCommentId: parentCommentId || (null as any),
     };
 
-    setComments(prev => {
+    const nextCount = comments.filter((c) => c.recipeId === recipeId).length + 1;
+
+    setComments((prev) => {
       const next = [...prev, normalizeComment(newComment)];
-      try {
-        localStorage.setItem(STORAGE_KEYS.COMMENTS_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.COMMENTS_CACHE, next);
       return next;
     });
 
-    setRecipes(prev => prev.map(r => r.id === recipeId ? { ...r, commentsCount: (r.commentsCount || 0) + 1 } : r));
-
-    // Save directly to Firestore collection recipe_comments
-    setDoc(doc(db, 'recipe_comments', newComment.id), newComment).catch((err) =>
-      console.warn('Firestore addComment save notice:', err)
+    setRecipes((prev) =>
+      prev.map((r) => (r.id === recipeId ? { ...r, commentsCount: nextCount } : r))
     );
 
-    // Update recipe commentsCount in Firestore safely
-    const targetRecipe = recipes.find(r => r.id === recipeId);
+    setDoc(doc(db, 'recipe_comments', newComment.id), newComment).catch((err) =>
+      handleFirestoreError(err, OperationType.CREATE, `recipe_comments/${newComment.id}`)
+    );
+
+    const targetRecipe = recipes.find((r) => r.id === recipeId);
     if (targetRecipe) {
-      setDoc(doc(db, 'recipes', recipeId), { commentsCount: (targetRecipe.commentsCount || 0) + 1 }, { merge: true }).catch(console.warn);
+      setDoc(doc(db, 'recipes', recipeId), { commentsCount: nextCount }, { merge: true }).catch(console.warn);
     }
 
-    // DISPATCH NOTIFICATIONS (RF-28)
     if (parentCommentId) {
-      const parentComment = comments.find(c => c.id === parentCommentId);
+      const parentComment = comments.find((c) => c.id === parentCommentId);
       if (parentComment && parentComment.authorId && parentComment.authorId !== currentUser.id) {
         dispatchNotification({
           userId: parentComment.authorId,
@@ -1690,7 +1988,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (targetRecipe && targetRecipe.authorId && targetRecipe.authorId !== currentUser.id) {
-      const parentComment = parentCommentId ? comments.find(c => c.id === parentCommentId) : null;
+      const parentComment = parentCommentId ? comments.find((c) => c.id === parentCommentId) : null;
       if (!parentComment || parentComment.authorId !== targetRecipe.authorId) {
         dispatchNotification({
           userId: targetRecipe.authorId,
@@ -1707,36 +2005,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const editComment = (commentId: string, newContent: string) => {
     if (!newContent.trim()) return;
-    setComments(prev => {
-      const next = prev.map(c => c.id === commentId ? { ...c, content: newContent.trim(), updatedAt: new Date().toISOString() } : c);
-      try {
-        localStorage.setItem(STORAGE_KEYS.COMMENTS_CACHE, JSON.stringify(next));
-      } catch {}
+    setComments((prev) => {
+      const next = prev.map((c) =>
+        c.id === commentId ? { ...c, content: newContent.trim(), updatedAt: new Date().toISOString() } : c
+      );
+      writeCache(STORAGE_KEYS.COMMENTS_CACHE, next);
       return next;
     });
 
-    setDoc(doc(db, 'recipe_comments', commentId), { content: newContent.trim(), updatedAt: new Date().toISOString() }, { merge: true }).catch((err) =>
-      handleFirestoreError(err, OperationType.UPDATE, `recipe_comments/${commentId}`)
-    );
+    setDoc(
+      doc(db, 'recipe_comments', commentId),
+      { content: newContent.trim(), updatedAt: new Date().toISOString() },
+      { merge: true }
+    ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `recipe_comments/${commentId}`));
     showToast('Comentario editado exitosamente.');
   };
 
   const deleteComment = (commentId: string) => {
-    const target = comments.find(c => c.id === commentId);
+    const target = comments.find((c) => c.id === commentId);
     if (!target) return;
-    setComments(prev => {
-      const next = prev.filter(c => c.id !== commentId && c.parentCommentId !== commentId);
-      try {
-        localStorage.setItem(STORAGE_KEYS.COMMENTS_CACHE, JSON.stringify(next));
-      } catch {}
+
+    const childReplies = comments.filter((c) => c.parentCommentId === commentId);
+    const idsToDelete = [commentId, ...childReplies.map((r) => r.id)];
+    const remainingForRecipe = comments.filter(
+      (c) => c.recipeId === target.recipeId && !idsToDelete.includes(c.id)
+    ).length;
+
+    setComments((prev) => {
+      const next = prev.filter((c) => !idsToDelete.includes(c.id));
+      writeCache(STORAGE_KEYS.COMMENTS_CACHE, next);
       return next;
     });
 
-    setRecipes(prev => prev.map(r => r.id === target.recipeId ? { ...r, commentsCount: Math.max(0, r.commentsCount - 1) } : r));
+    setRecipes((prev) => {
+      const next = prev.map((r) =>
+        r.id === target.recipeId ? { ...r, commentsCount: remainingForRecipe } : r
+      );
+      writeCache(STORAGE_KEYS.RECIPES_CACHE, next);
+      return next;
+    });
 
-    deleteDoc(doc(db, 'recipe_comments', commentId)).catch((err) =>
-      handleFirestoreError(err, OperationType.DELETE, `recipe_comments/${commentId}`)
+    idsToDelete.forEach((cid) => {
+      deleteDoc(doc(db, 'recipe_comments', cid)).catch((err) =>
+        handleFirestoreError(err, OperationType.DELETE, `recipe_comments/${cid}`)
+      );
+    });
+    setDoc(doc(db, 'recipes', target.recipeId), { commentsCount: remainingForRecipe }, { merge: true }).catch(
+      console.warn
     );
+
     showToast('Comentario eliminado exitosamente.');
   };
 
@@ -1745,12 +2062,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       promptAuthRequired('Inicia sesión para valorar comentarios.');
       return;
     }
-    const targetComment = comments.find(c => c.id === commentId);
+    const targetComment = comments.find((c) => c.id === commentId);
     const wasAlreadyLiked = targetComment ? (targetComment.likedUserIds || []).includes(currentUser.id) : false;
 
     let nextComment: RecipeComment | null = null;
-    setComments(prev => {
-      const next = prev.map(c => {
+    setComments((prev) => {
+      const next = prev.map((c) => {
         if (c.id !== commentId) return c;
         const baseLikes = c.baseLikes ?? 0;
         const baseDislikes = c.baseDislikes ?? 0;
@@ -1764,17 +2081,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (type === 'like') {
           if (isLiked) {
-            nextLiked = nextLiked.filter(id => id !== currentUser.id);
+            nextLiked = nextLiked.filter((id) => id !== currentUser.id);
           } else {
             nextLiked.push(currentUser.id);
-            nextDisliked = nextDisliked.filter(id => id !== currentUser.id);
+            nextDisliked = nextDisliked.filter((id) => id !== currentUser.id);
           }
         } else {
           if (isDisliked) {
-            nextDisliked = nextDisliked.filter(id => id !== currentUser.id);
+            nextDisliked = nextDisliked.filter((id) => id !== currentUser.id);
           } else {
             nextDisliked.push(currentUser.id);
-            nextLiked = nextLiked.filter(id => id !== currentUser.id);
+            nextLiked = nextLiked.filter((id) => id !== currentUser.id);
           }
         }
 
@@ -1784,27 +2101,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           baseDislikes,
           likedUserIds: nextLiked,
           dislikedUserIds: nextDisliked,
-          likes: baseLikes + nextLiked.length
+          likes: baseLikes + nextLiked.length,
         };
         return nextComment;
       });
-      try {
-        localStorage.setItem(STORAGE_KEYS.COMMENTS_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.COMMENTS_CACHE, next);
       return next;
     });
 
     if (nextComment) {
       const comm = nextComment as RecipeComment;
-      setDoc(doc(db, 'recipe_comments', commentId), {
-        baseLikes: comm.baseLikes,
-        baseDislikes: comm.baseDislikes,
-        likes: comm.likes,
-        likedUserIds: comm.likedUserIds,
-        dislikedUserIds: comm.dislikedUserIds
-      }, { merge: true }).catch((err) =>
-        handleFirestoreError(err, OperationType.UPDATE, `recipe_comments/${commentId}`)
-      );
+      setDoc(
+        doc(db, 'recipe_comments', commentId),
+        {
+          baseLikes: comm.baseLikes,
+          baseDislikes: comm.baseDislikes,
+          likes: comm.likes,
+          likedUserIds: comm.likedUserIds,
+          dislikedUserIds: comm.dislikedUserIds,
+        },
+        { merge: true }
+      ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `recipe_comments/${commentId}`));
 
       if (type === 'like' && !wasAlreadyLiked && comm.authorId && comm.authorId !== currentUser.id) {
         dispatchNotification({
@@ -1821,14 +2138,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Recipe Comparison
   const toggleCompareRecipe = (recipeId: string) => {
     if (comparingRecipeIds.includes(recipeId)) {
-      setComparingRecipeIds(prev => prev.filter(id => id !== recipeId));
+      setComparingRecipeIds((prev) => prev.filter((id) => id !== recipeId));
       showToast('Receta retirada del comparador.');
     } else {
       if (comparingRecipeIds.length >= 3) {
         showToast('Puedes comparar hasta un máximo de 3 recetas a la vez.');
         return;
       }
-      setComparingRecipeIds(prev => [...prev, recipeId]);
+      setComparingRecipeIds((prev) => [...prev, recipeId]);
       showToast('Receta añadida al comparador lado a lado.');
     }
   };
@@ -1837,36 +2154,163 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setComparingRecipeIds([]);
   };
 
-  // Shopping Cart & Ingredients
+  // -------------------------------------------------------------
+  // RF-25: REAL-TIME STORE INVENTORY & SHOPPING CART
+  // -------------------------------------------------------------
+  const verifyRecipeIngredientsStock = async (
+    recipe: Recipe,
+    locationZone?: string
+  ): Promise<StoreInventoryItem[]> => {
+    const zone = normalizeZone(locationZone || currentUser.location);
+    const verifiedItems: StoreInventoryItem[] = [];
+
+    for (const ing of recipe.ingredients) {
+      const docId = buildInventoryDocId(ing.name, ing.storeName || 'Mercado Central', zone);
+      const localMatch = storeInventory.find((item) => item.id === docId);
+
+      if (localMatch) {
+        verifiedItems.push(localMatch);
+        continue;
+      }
+
+      try {
+        const ref = doc(db, 'store_inventory', docId);
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          const existing = normalizeStoreInventoryItem(snap.data());
+          verifiedItems.push(existing);
+        } else {
+          const created = buildDefaultInventoryRecord(ing, zone);
+          await setDoc(ref, created);
+          verifiedItems.push(created);
+        }
+      } catch {
+        verifiedItems.push(buildDefaultInventoryRecord(ing, zone));
+      }
+    }
+
+    if (verifiedItems.length > 0) {
+      setStoreInventory((prev) => {
+        const map = new Map(prev.map((i) => [i.id, i]));
+        verifiedItems.forEach((v) => map.set(v.id, v));
+        const next = Array.from(map.values());
+        writeCache(STORAGE_KEYS.STORE_INVENTORY_CACHE, next);
+        return next;
+      });
+    }
+
+    return verifiedItems;
+  };
+
+  const completeCartCheckout = async (
+    itemsToBuy: CartItem[],
+    locationZone: string
+  ): Promise<boolean> => {
+    if (!isAuthenticated) {
+      promptAuthRequired('Inicia sesión para confirmar tu pedido.');
+      return false;
+    }
+    if (itemsToBuy.length === 0) {
+      showToast('No hay ingredientes pendientes para comprar en tu carrito.', 'warning');
+      return false;
+    }
+
+    const zone = normalizeZone(locationZone);
+    const updatedInventoryRecords: StoreInventoryItem[] = [];
+
+    for (const item of itemsToBuy) {
+      const resolved = resolveIngredientStock(item.ingredient, zone, storeInventory);
+      const unitsRequested = Math.max(1, Math.ceil(item.quantityNeeded));
+
+      if (!resolved.inStock || resolved.stockUnits <= 0) {
+        showToast(
+          `"${item.ingredient.name}" se encuentra agotado en ${resolved.storeName} (${zone}).`,
+          'warning'
+        );
+        return false;
+      }
+      if (resolved.stockUnits < unitsRequested) {
+        showToast(
+          `Stock insuficiente de "${item.ingredient.name}" en ${resolved.storeName}: disponibles ${resolved.stockUnits} u.`,
+          'warning'
+        );
+        return false;
+      }
+
+      const nextUnits = Math.max(0, resolved.stockUnits - unitsRequested);
+      const nextRecord: StoreInventoryItem = {
+        id: resolved.inventoryId,
+        ingredientKey: buildDefaultInventoryRecord(item.ingredient, zone).ingredientKey,
+        ingredientName: item.ingredient.name,
+        storeName: resolved.storeName,
+        locationZone: zone,
+        branchAddress: resolved.branchAddress,
+        unitPriceArs: resolved.unitPriceArs,
+        stockUnits: nextUnits,
+        stockLevel: computeStockLevel(nextUnits),
+        updatedAt: new Date().toISOString(),
+      };
+      updatedInventoryRecords.push(nextRecord);
+    }
+
+    try {
+      for (const rec of updatedInventoryRecords) {
+        await setDoc(doc(db, 'store_inventory', rec.id), rec, { merge: true });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'store_inventory');
+      showToast('No se pudo actualizar el inventario de la tienda.', 'error');
+      return false;
+    }
+
+    setStoreInventory((prev) => {
+      const map = new Map(prev.map((i) => [i.id, i]));
+      updatedInventoryRecords.forEach((r) => map.set(r.id, r));
+      const next = Array.from(map.values());
+      writeCache(STORAGE_KEYS.STORE_INVENTORY_CACHE, next);
+      return next;
+    });
+
+    const purchasedIds = new Set(itemsToBuy.map((i) => i.id));
+    setCart((prev) => prev.filter((c) => !purchasedIds.has(c.id)));
+    showToast(
+      `¡Compra confirmada en ${zone}! Se descontó el stock en tiempo real de ${itemsToBuy.length} producto(s).`
+    );
+    return true;
+  };
+
   const addRecipeIngredientsToCart = (recipe: Recipe, selectedIngredientIds?: string[]) => {
     if (!isAuthenticated) {
       promptAuthRequired('Inicia sesión para agregar ingredientes al carrito de compras.');
       return;
     }
-    const ingsToAdd = selectedIngredientIds 
-      ? recipe.ingredients.filter(ing => selectedIngredientIds.includes(ing.id))
+    const ingsToAdd = selectedIngredientIds
+      ? recipe.ingredients.filter((ing) => selectedIngredientIds.includes(ing.id))
       : recipe.ingredients;
 
-    const newItems: CartItem[] = ingsToAdd.map(ing => ({
+    const newItems: CartItem[] = ingsToAdd.map((ing) => ({
       id: `cart-${recipe.id}-${ing.id}-${Date.now()}`,
       ingredient: ing,
       recipeTitle: recipe.title,
       recipeId: recipe.id,
       quantityNeeded: ing.quantity,
       haveInPantry: false,
-      storeName: ing.storeName
+      storeName: ing.storeName,
     }));
 
-    setCart(prev => [...prev, ...newItems]);
+    verifyRecipeIngredientsStock(recipe, currentUser.location || undefined).catch(() => {});
+    setCart((prev) => [...prev, ...newItems]);
     showToast(`${newItems.length} ingredientes de "${recipe.title}" agregados al carrito.`);
   };
 
   const togglePantryItem = (cartItemId: string) => {
-    setCart(prev => prev.map(item => item.id === cartItemId ? { ...item, haveInPantry: !item.haveInPantry } : item));
+    setCart((prev) =>
+      prev.map((item) => (item.id === cartItemId ? { ...item, haveInPantry: !item.haveInPantry } : item))
+    );
   };
 
   const removeFromCart = (cartItemId: string) => {
-    setCart(prev => prev.filter(c => c.id !== cartItemId));
+    setCart((prev) => prev.filter((c) => c.id !== cartItemId));
   };
 
   const clearCart = () => {
@@ -1882,13 +2326,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const list = currentUser.wishlistRecipeIds || [];
     const inWishlist = list.includes(recipeId);
-    const nextList = inWishlist
-      ? list.filter(id => id !== recipeId)
-      : [...list, recipeId];
+    const nextList = inWishlist ? list.filter((id) => id !== recipeId) : [...list, recipeId];
 
-    setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, wishlistRecipeIds: nextList } : u));
+    setUsers((prev) => {
+      const next = prev.map((u) => (u.id === currentUser.id ? { ...u, wishlistRecipeIds: nextList } : u));
+      writeCache(STORAGE_KEYS.USERS_CACHE, next);
+      return next;
+    });
     setDoc(doc(db, 'users', currentUser.id), { wishlistRecipeIds: nextList }, { merge: true }).catch((err) =>
-      console.warn('Firestore toggleWishlist notice:', err)
+      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`)
     );
 
     showToast(inWishlist ? 'Eliminado de tu lista de deseos.' : 'Guardado en tu lista de deseos.');
@@ -1906,9 +2352,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       userId: currentUser.id,
       recipeIds,
       isPrivate,
-      coverImage: recipes.find(r => recipeIds.includes(r.id))?.coverImage
+      coverImage: recipes.find((r) => recipeIds.includes(r.id))?.coverImage,
     };
-    setCollections(prev => [newCol, ...prev]);
+    setCollections((prev) => {
+      const next = [newCol, ...prev];
+      writeCache(STORAGE_KEYS.COLLECTIONS_CACHE, next);
+      return next;
+    });
     setDoc(doc(db, 'recipe_collections', newCol.id), newCol).catch((err) =>
       handleFirestoreError(err, OperationType.CREATE, `recipe_collections/${newCol.id}`)
     );
@@ -1916,20 +2366,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleRecipeInCollection = (collectionId: string, recipeId: string) => {
-    const target = collections.find(c => c.id === collectionId);
+    const target = collections.find((c) => c.id === collectionId);
     if (!target) return;
     const exists = target.recipeIds.includes(recipeId);
-    const nextIds = exists ? target.recipeIds.filter(id => id !== recipeId) : [...target.recipeIds, recipeId];
+    const nextIds = exists ? target.recipeIds.filter((id) => id !== recipeId) : [...target.recipeIds, recipeId];
 
-    setCollections(prev => prev.map(c => c.id === collectionId ? { ...c, recipeIds: nextIds } : c));
+    setCollections((prev) => {
+      const next = prev.map((c) => (c.id === collectionId ? { ...c, recipeIds: nextIds } : c));
+      writeCache(STORAGE_KEYS.COLLECTIONS_CACHE, next);
+      return next;
+    });
     setDoc(doc(db, 'recipe_collections', collectionId), { recipeIds: nextIds }, { merge: true }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `recipe_collections/${collectionId}`)
     );
     showToast('Colección actualizada.');
   };
 
-  // Moderation (Persistent in Firestore and cache)
-  const submitReport = (targetType: 'recipe' | 'profile', targetId: string, titleOrName: string, reason: ModerationReport['reason'], details: string) => {
+  // RF-11: Moderation Reports
+  const submitReport = (
+    targetType: 'recipe' | 'profile',
+    targetId: string,
+    titleOrName: string,
+    reason: ModerationReport['reason'],
+    details: string
+  ) => {
     if (!isAuthenticated) {
       promptAuthRequired('Inicia sesión para reportar contenido a los administradores.');
       return;
@@ -1944,13 +2404,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reason,
       details,
       status: 'pending',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
     };
-    setReports(prev => {
-      const next = [newReport, ...prev.filter(r => r.id !== newReport.id)];
-      try {
-        localStorage.setItem(STORAGE_KEYS.REPORTS_CACHE, JSON.stringify(next));
-      } catch {}
+    setReports((prev) => {
+      const next = [newReport, ...prev.filter((r) => r.id !== newReport.id)];
+      writeCache(STORAGE_KEYS.REPORTS_CACHE, next);
       return next;
     });
     setDoc(doc(db, 'moderation_reports', newReport.id), newReport).catch((err) =>
@@ -1960,7 +2418,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resolveReport = (reportId: string, resolution: 'removed' | 'dismissed') => {
-    const report = reports.find(r => r.id === reportId);
+    const report = reports.find((r) => r.id === reportId);
     if (!report) return;
 
     if (currentUser.role !== 'admin') {
@@ -1970,18 +2428,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (resolution === 'removed') {
       if (report.targetType === 'recipe') {
-        const targetRecipe = recipes.find(r => r.id === report.targetId);
-        deleteRecipe(report.targetId);
-        if (targetRecipe?.authorId && targetRecipe.authorId !== currentUser.id) {
-          dispatchNotification({
-            userId: targetRecipe.authorId,
-            title: 'Publicación retirada por moderación',
-            message: `Tu receta "${report.targetTitleOrName}" fue retirada tras revisión del equipo de moderación.`,
-            type: 'moderation',
-          });
+        const targetRecipe = recipes.find((r) => r.id === report.targetId);
+        if (targetRecipe) {
+          deleteRecipe(report.targetId);
+          if (targetRecipe.authorId && targetRecipe.authorId !== currentUser.id) {
+            dispatchNotification({
+              userId: targetRecipe.authorId,
+              title: 'Publicación retirada por moderación',
+              message: `Tu receta "${report.targetTitleOrName}" fue retirada tras revisión del equipo de moderación.`,
+              type: 'moderation',
+            });
+          }
         }
       } else {
-        setUsers(prev => prev.map(u => u.id === report.targetId ? { ...u, isBanned: true } : u));
+        setUsers((prev) => {
+          const next = prev.map((u) => (u.id === report.targetId ? { ...u, isBanned: true } : u));
+          writeCache(STORAGE_KEYS.USERS_CACHE, next);
+          return next;
+        });
         setDoc(doc(db, 'users', report.targetId), { isBanned: true }, { merge: true }).catch(console.warn);
         dispatchNotification({
           userId: report.targetId,
@@ -1993,14 +2457,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const nextStatus: ModerationReport['status'] = resolution === 'removed' ? 'resolved_removed' : 'dismissed';
-    setReports(prev => {
-      const next: ModerationReport[] = prev.map(r => r.id === reportId ? { ...r, status: nextStatus, resolvedAt: new Date().toISOString() } : r);
-      try {
-        localStorage.setItem(STORAGE_KEYS.REPORTS_CACHE, JSON.stringify(next));
-      } catch {}
+    const resolvedAt = new Date().toISOString();
+    setReports((prev) => {
+      const next: ModerationReport[] = prev.map((r) =>
+        r.id === reportId ? { ...r, status: nextStatus, resolvedAt } : r
+      );
+      writeCache(STORAGE_KEYS.REPORTS_CACHE, next);
       return next;
     });
-    setDoc(doc(db, 'moderation_reports', reportId), { status: nextStatus, resolvedAt: new Date().toISOString() }, { merge: true }).catch((err) =>
+    setDoc(doc(db, 'moderation_reports', reportId), { status: nextStatus, resolvedAt }, { merge: true }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `moderation_reports/${reportId}`)
     );
 
@@ -2016,13 +2481,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }
 
-    showToast(resolution === 'removed' ? 'Contenido sancionado y retirado de la plataforma.' : 'Reporte desestimado correctamente.');
+    showToast(
+      resolution === 'removed'
+        ? 'Contenido sancionado y retirado de la plataforma.'
+        : 'Reporte desestimado correctamente.'
+    );
   };
 
   // -------------------------------------------------------------
   // FORUM (COMMUNITY DISCUSSIONS)
   // -------------------------------------------------------------
-  const createForumTopic = (category: ForumTopic['category'], title: string, content: string, tags: string[]) => {
+  const createForumTopic = (
+    category: ForumTopic['category'],
+    title: string,
+    content: string,
+    tags: string[]
+  ) => {
     if (!isAuthenticated) {
       promptAuthRequired('Inicia sesión para iniciar un debate en la comunidad.');
       return '';
@@ -2046,14 +2520,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       likesCount: 0,
       dislikesCount: 0,
       likedUserIds: [],
-      dislikedUserIds: []
+      dislikedUserIds: [],
     };
 
-    setForumTopics(prev => {
+    setForumTopics((prev) => {
       const next = [newTopic, ...prev];
-      try {
-        localStorage.setItem(STORAGE_KEYS.FORUM_TOPICS_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, next);
       return next;
     });
 
@@ -2078,16 +2550,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       promptAuthRequired('Inicia sesión para valorar discusiones en el foro.');
       return;
     }
-    const targetTopic = forumTopics.find(t => t.id === topicId);
+    const targetTopic = forumTopics.find((t) => t.id === topicId);
     const wasAlreadyLiked = targetTopic ? (targetTopic.likedUserIds || []).includes(currentUser.id) : false;
 
     let updatedTopic: ForumTopic | null = null;
-    setForumTopics(prev => {
-      const next = prev.map(t => {
+    setForumTopics((prev) => {
+      const next = prev.map((t) => {
         if (t.id !== topicId) return t;
-        const baseLikes = typeof t.baseLikes === 'number'
-          ? t.baseLikes
-          : Math.max(0, (t.likesCount ?? 0) - (t.likedUserIds || []).length);
+        const baseLikes =
+          typeof t.baseLikes === 'number'
+            ? t.baseLikes
+            : Math.max(0, (t.likesCount ?? 0) - (t.likedUserIds || []).length);
         const baseDislikes = typeof t.baseDislikes === 'number' ? t.baseDislikes : 0;
         const likedList = t.likedUserIds || [];
         const dislikedList = t.dislikedUserIds || [];
@@ -2099,17 +2572,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (type === 'like') {
           if (isLiked) {
-            nextLiked = nextLiked.filter(id => id !== currentUser.id);
+            nextLiked = nextLiked.filter((id) => id !== currentUser.id);
           } else {
             nextLiked.push(currentUser.id);
-            nextDisliked = nextDisliked.filter(id => id !== currentUser.id);
+            nextDisliked = nextDisliked.filter((id) => id !== currentUser.id);
           }
         } else {
           if (isDisliked) {
-            nextDisliked = nextDisliked.filter(id => id !== currentUser.id);
+            nextDisliked = nextDisliked.filter((id) => id !== currentUser.id);
           } else {
             nextDisliked.push(currentUser.id);
-            nextLiked = nextLiked.filter(id => id !== currentUser.id);
+            nextLiked = nextLiked.filter((id) => id !== currentUser.id);
           }
         }
 
@@ -2120,28 +2593,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           likedUserIds: nextLiked,
           dislikedUserIds: nextDisliked,
           likesCount: baseLikes + nextLiked.length,
-          dislikesCount: baseDislikes + nextDisliked.length
+          dislikesCount: baseDislikes + nextDisliked.length,
         };
         return updatedTopic;
       });
-      try {
-        localStorage.setItem(STORAGE_KEYS.FORUM_TOPICS_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, next);
       return next;
     });
 
     if (updatedTopic) {
       const top = updatedTopic as ForumTopic;
-      setDoc(doc(db, 'forum_topics', topicId), {
-        baseLikes: top.baseLikes,
-        baseDislikes: top.baseDislikes,
-        likesCount: top.likesCount,
-        dislikesCount: top.dislikesCount,
-        likedUserIds: top.likedUserIds,
-        dislikedUserIds: top.dislikedUserIds
-      }, { merge: true }).catch((err) =>
-        handleFirestoreError(err, OperationType.UPDATE, `forum_topics/${topicId}`)
-      );
+      setDoc(
+        doc(db, 'forum_topics', topicId),
+        {
+          baseLikes: top.baseLikes,
+          baseDislikes: top.baseDislikes,
+          likesCount: top.likesCount,
+          dislikesCount: top.dislikesCount,
+          likedUserIds: top.likedUserIds,
+          dislikedUserIds: top.dislikedUserIds,
+        },
+        { merge: true }
+      ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `forum_topics/${topicId}`));
 
       if (type === 'like' && !wasAlreadyLiked && top.authorId && top.authorId !== currentUser.id) {
         dispatchNotification({
@@ -2173,22 +2646,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       baseDislikes: 0,
       likesCount: 0,
       likedUserIds: [],
-      dislikedUserIds: []
+      dislikedUserIds: [],
     };
 
-    setForumReplies(prev => {
+    setForumReplies((prev) => {
       const next = [...prev, newReply];
-      try {
-        localStorage.setItem(STORAGE_KEYS.FORUM_REPLIES_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, next);
       return next;
     });
 
-    setForumTopics(prev => {
-      const next = prev.map(t => t.id === topicId ? { ...t, repliesCount: t.repliesCount + 1 } : t);
-      try {
-        localStorage.setItem(STORAGE_KEYS.FORUM_TOPICS_CACHE, JSON.stringify(next));
-      } catch {}
+    setForumTopics((prev) => {
+      const next = prev.map((t) => (t.id === topicId ? { ...t, repliesCount: t.repliesCount + 1 } : t));
+      writeCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, next);
       return next;
     });
 
@@ -2196,12 +2665,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       handleFirestoreError(err, OperationType.CREATE, `forum_replies/${newReply.id}`)
     );
 
-    const topic = forumTopics.find(t => t.id === topicId);
+    const topic = forumTopics.find((t) => t.id === topicId);
     if (topic) {
-      setDoc(doc(db, 'forum_topics', topicId), {
-        repliesCount: topic.repliesCount + 1,
-        lastActivityAt: new Date().toISOString()
-      }, { merge: true }).catch(console.warn);
+      setDoc(
+        doc(db, 'forum_topics', topicId),
+        {
+          repliesCount: topic.repliesCount + 1,
+          lastActivityAt: new Date().toISOString(),
+        },
+        { merge: true }
+      ).catch(console.warn);
 
       if (topic.authorId && topic.authorId !== currentUser.id) {
         dispatchNotification({
@@ -2226,12 +2699,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       promptAuthRequired('Inicia sesión para valorar respuestas en el debate.');
       return;
     }
-    const targetReply = forumReplies.find(r => r.id === replyId);
+    const targetReply = forumReplies.find((r) => r.id === replyId);
     const wasAlreadyLiked = targetReply ? (targetReply.likedUserIds || []).includes(currentUser.id) : false;
 
     let nextReply: ForumReply | null = null;
-    setForumReplies(prev => {
-      const next = prev.map(r => {
+    setForumReplies((prev) => {
+      const next = prev.map((r) => {
         if (r.id !== replyId) return r;
         const baseLikes = r.baseLikes ?? 0;
         const baseDislikes = r.baseDislikes ?? 0;
@@ -2245,17 +2718,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (type === 'like') {
           if (isLiked) {
-            nextLiked = nextLiked.filter(id => id !== currentUser.id);
+            nextLiked = nextLiked.filter((id) => id !== currentUser.id);
           } else {
             nextLiked.push(currentUser.id);
-            nextDisliked = nextDisliked.filter(id => id !== currentUser.id);
+            nextDisliked = nextDisliked.filter((id) => id !== currentUser.id);
           }
         } else {
           if (isDisliked) {
-            nextDisliked = nextDisliked.filter(id => id !== currentUser.id);
+            nextDisliked = nextDisliked.filter((id) => id !== currentUser.id);
           } else {
             nextDisliked.push(currentUser.id);
-            nextLiked = nextLiked.filter(id => id !== currentUser.id);
+            nextLiked = nextLiked.filter((id) => id !== currentUser.id);
           }
         }
 
@@ -2265,27 +2738,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           baseDislikes,
           likedUserIds: nextLiked,
           dislikedUserIds: nextDisliked,
-          likesCount: baseLikes + nextLiked.length
+          likesCount: baseLikes + nextLiked.length,
         };
         return nextReply;
       });
-      try {
-        localStorage.setItem(STORAGE_KEYS.FORUM_REPLIES_CACHE, JSON.stringify(next));
-      } catch {}
+      writeCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, next);
       return next;
     });
 
     if (nextReply) {
       const rep = nextReply as ForumReply;
-      setDoc(doc(db, 'forum_replies', replyId), {
-        baseLikes: rep.baseLikes,
-        baseDislikes: rep.baseDislikes,
-        likesCount: rep.likesCount,
-        likedUserIds: rep.likedUserIds,
-        dislikedUserIds: rep.dislikedUserIds
-      }, { merge: true }).catch((err) =>
-        handleFirestoreError(err, OperationType.UPDATE, `forum_replies/${replyId}`)
-      );
+      setDoc(
+        doc(db, 'forum_replies', replyId),
+        {
+          baseLikes: rep.baseLikes,
+          baseDislikes: rep.baseDislikes,
+          likesCount: rep.likesCount,
+          likedUserIds: rep.likedUserIds,
+          dislikedUserIds: rep.dislikedUserIds,
+        },
+        { merge: true }
+      ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `forum_replies/${replyId}`));
 
       if (type === 'like' && !wasAlreadyLiked && rep.authorId && rep.authorId !== currentUser.id) {
         dispatchNotification({
@@ -2301,40 +2774,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const editForumReply = (replyId: string, content: string) => {
     if (!content.trim()) return;
-    setForumReplies(prev => {
-      const next = prev.map(r => r.id === replyId ? { ...r, content: content.trim(), updatedAt: new Date().toISOString() } : r);
-      try {
-        localStorage.setItem(STORAGE_KEYS.FORUM_REPLIES_CACHE, JSON.stringify(next));
-      } catch {}
+    setForumReplies((prev) => {
+      const next = prev.map((r) =>
+        r.id === replyId ? { ...r, content: content.trim(), updatedAt: new Date().toISOString() } : r
+      );
+      writeCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, next);
       return next;
     });
-    setDoc(doc(db, 'forum_replies', replyId), { content: content.trim(), updatedAt: new Date().toISOString() }, { merge: true }).catch((err) =>
-      handleFirestoreError(err, OperationType.UPDATE, `forum_replies/${replyId}`)
-    );
+    setDoc(
+      doc(db, 'forum_replies', replyId),
+      { content: content.trim(), updatedAt: new Date().toISOString() },
+      { merge: true }
+    ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `forum_replies/${replyId}`));
     showToast('Respuesta editada.');
   };
 
   const deleteForumReply = (replyId: string) => {
-    setForumReplies(prev => {
-      const next = prev.filter(r => r.id !== replyId);
-      try {
-        localStorage.setItem(STORAGE_KEYS.FORUM_REPLIES_CACHE, JSON.stringify(next));
-      } catch {}
+    const target = forumReplies.find((r) => r.id === replyId);
+    setForumReplies((prev) => {
+      const next = prev.filter((r) => r.id !== replyId);
+      writeCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, next);
       return next;
     });
     deleteDoc(doc(db, 'forum_replies', replyId)).catch((err) =>
       handleFirestoreError(err, OperationType.DELETE, `forum_replies/${replyId}`)
     );
+    if (target) {
+      const topic = forumTopics.find((t) => t.id === target.topicId);
+      if (topic) {
+        const nextCount = Math.max(0, topic.repliesCount - 1);
+        setForumTopics((prev) => {
+          const next = prev.map((t) => (t.id === topic.id ? { ...t, repliesCount: nextCount } : t));
+          writeCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, next);
+          return next;
+        });
+        setDoc(doc(db, 'forum_topics', topic.id), { repliesCount: nextCount }, { merge: true }).catch(console.warn);
+      }
+    }
     showToast('Respuesta eliminada.');
   };
 
   const markBestAnswer = (replyId: string) => {
-    const reply = forumReplies.find(r => r.id === replyId);
-    setForumReplies(prev => {
-      const next = prev.map(r => r.id === replyId ? { ...r, isBestAnswer: true } : r);
-      try {
-        localStorage.setItem(STORAGE_KEYS.FORUM_REPLIES_CACHE, JSON.stringify(next));
-      } catch {}
+    const reply = forumReplies.find((r) => r.id === replyId);
+    setForumReplies((prev) => {
+      const next = prev.map((r) => (r.id === replyId ? { ...r, isBestAnswer: true } : r));
+      writeCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, next);
       return next;
     });
     setDoc(doc(db, 'forum_replies', replyId), { isBestAnswer: true }, { merge: true }).catch((err) =>
@@ -2354,11 +2838,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Notifications
   const markNotificationAsRead = (id: string) => {
-    setNotifications(prev => {
-      const next = prev.map(n => n.id === id ? { ...n, read: true } : n);
-      try {
-        localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS_CACHE, JSON.stringify(next));
-      } catch {}
+    setNotifications((prev) => {
+      const next = prev.map((n) => (n.id === id ? { ...n, read: true } : n));
+      writeCache(STORAGE_KEYS.NOTIFICATIONS_CACHE, next);
       return next;
     });
     setDoc(doc(db, 'notifications', id), { read: true }, { merge: true }).catch((err) =>
@@ -2367,14 +2849,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const markAllNotificationsAsRead = () => {
-    setNotifications(prev => {
-      const next = prev.map(n => ({ ...n, read: true }));
-      try {
-        localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS_CACHE, JSON.stringify(next));
-      } catch {}
+    const myUnread = notifications.filter((n) => n.userId === currentUser.id && !n.read);
+    setNotifications((prev) => {
+      const next = prev.map((n) => (n.userId === currentUser.id ? { ...n, read: true } : n));
+      writeCache(STORAGE_KEYS.NOTIFICATIONS_CACHE, next);
       return next;
     });
-    notifications.forEach(n => {
+    myUnread.forEach((n) => {
       setDoc(doc(db, 'notifications', n.id), { read: true }, { merge: true }).catch(console.warn);
     });
     showToast('Todas las notificaciones marcadas como leídas.');
@@ -2406,7 +2887,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const exportRecipeText = (recipe: Recipe) => {
-    const txt = `RECETA: ${recipe.title.toUpperCase()}\nCategoría: ${recipe.category}\nPorciones: ${recipe.servings}\nTiempo: ${recipe.prepTimeMin + recipe.cookTimeMin} minutos\n\nINGREDIENTES:\n${recipe.ingredients.map(i => `- ${i.quantity} ${i.unit} ${i.name}`).join('\n')}\n\nPASOS:\n${recipe.steps.map(s => `${s.stepNumber}. ${s.title}: ${s.description}`).join('\n')}`;
+    const txt = `RECETA: ${recipe.title.toUpperCase()}\nCategoría: ${recipe.category}\nPorciones: ${recipe.servings}\nTiempo: ${recipe.prepTimeMin + recipe.cookTimeMin} minutos\n\nINGREDIENTES:\n${recipe.ingredients.map((i) => `- ${i.quantity} ${i.unit} ${i.name}`).join('\n')}\n\nPASOS:\n${recipe.steps.map((s) => `${s.stepNumber}. ${s.title}: ${s.description}`).join('\n')}`;
     const element = document.createElement('a');
     const file = new Blob([txt], { type: 'text/plain' });
     element.href = URL.createObjectURL(file);
@@ -2418,26 +2899,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const exportRecipePackagePdf = (collectionObj?: RecipeCollection) => {
+    const publishedRecipes = recipes.filter((r) => r.status === 'published');
     const targetRecipes = collectionObj
-      ? recipes.filter(r => collectionObj.recipeIds.includes(r.id))
-      : recipes.slice(0, 5);
+      ? publishedRecipes.filter((r) => collectionObj.recipeIds.includes(r.id))
+      : publishedRecipes.slice(0, 5);
+
+    if (targetRecipes.length === 0) {
+      showToast('Aún no hay recetas publicadas para exportar.', 'warning');
+      return false;
+    }
 
     downloadRecipePackagePdf({
       packageName: collectionObj?.name || 'Recetario Gusto Gourmet',
       description: collectionObj?.description || 'Colección especial de preparaciones culinarias.',
       recipes: targetRecipes,
-      curatedBy: currentUser.name
+      curatedBy: currentUser.name,
     });
     showToast('Recetario descargado en PDF.');
     return true;
   };
 
   const getFamousWeeklyRecipes = () => {
-    return recipes.slice(0, 5);
+    return computeFamousWeeklyRecipes(recipes, 7);
   };
 
   const exportWeeklyPlannerPdf = () => {
     const targetRecipes = getFamousWeeklyRecipes();
+    if (targetRecipes.length === 0) {
+      showToast('No hay recetas publicadas todavía para generar el menú semanal.', 'warning');
+      return false;
+    }
     downloadRecipePackagePdf({
       packageName: 'Las Recetas Más Famosas de la Semana',
       description: 'Edición exclusiva con las preparaciones más aclamadas y votadas por la comunidad culinaria de Gusto.',
@@ -2459,18 +2950,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsAuthenticated,
         currentUser,
         allUsers: users,
-        switchUserRole,
-        selectSpecificUser,
-        loginUser,
         loginUserWithPassword,
-        quickLoginAsUser,
         loginWithGoogle,
-        registerUser,
         registerNewUser,
         updateUserRole,
         logoutUser,
         updateUserProfile,
+        updateUserLocation,
         addSubProfile,
+        deleteSubProfile,
         switchActiveSubProfile,
         requestPasswordReset,
         followUserToggle,
@@ -2498,6 +2986,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearCompareRecipes,
 
         cart,
+        storeInventory,
+        verifyRecipeIngredientsStock,
+        completeCartCheckout,
         addRecipeIngredientsToCart,
         togglePantryItem,
         removeFromCart,
@@ -2545,7 +3036,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toast,
         toastVariant,
         showToast,
-        isFirebaseReady
+        isFirebaseReady,
       }}
     >
       {children}
