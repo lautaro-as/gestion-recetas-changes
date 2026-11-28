@@ -25,6 +25,7 @@ import { ReportModal } from './components/ReportModal';
 import { PublicProfileModal } from './components/PublicProfileModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallBanner } from './components/PWAInstallBanner';
 import {
   SearchScope,
   evaluateRF16Match,
@@ -724,6 +725,9 @@ function AppContent() {
                   </div>
                 )}
               </div>
+
+              {/* Subtle PWA Download Banner at bottom of Explorar */}
+              <PWAInstallBanner />
             </div>
           </div>
         )}

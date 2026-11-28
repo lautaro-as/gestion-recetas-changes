@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { UserRole } from '../types';
 import { SwitchAccountModal } from './SwitchAccountModal';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface NavbarProps {
   activeView: string;
@@ -185,9 +184,6 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Right Action Icons & User Switcher */}
           <div className="flex items-center gap-2 sm:gap-3">
-            {/* PWA Install Action (Desktop) */}
-            <PWAInstallButton variant="navbar" />
-
             {/* Quick Search Button (RF-21) */}
             <button
               onClick={() => {
@@ -717,8 +713,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </span>
                     )}
                   </button>
-
-                  <PWAInstallButton variant="drawer" />
                 </div>
               </div>
 
