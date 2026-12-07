@@ -35,6 +35,7 @@ import {
   query,
   where,
   setDoc as rawSetDoc,
+  updateDoc as rawUpdateDoc,
   deleteDoc,
   onSnapshot
 } from 'firebase/firestore';
@@ -115,10 +116,48 @@ const hashPasswordSha256 = async (password: string): Promise<string> => {
     .join('');
 };
 
-// Sanitized setDoc wrapper to prevent undefined field runtime errors in Firestore
+// Sanitized setDoc/updateDoc wrappers to prevent undefined field runtime errors in Firestore
 const setDoc = (docRef: any, data: any, options?: any) => {
   const cleaned = cleanForFirestore(data);
   return options ? rawSetDoc(docRef, cleaned, options) : rawSetDoc(docRef, cleaned);
+};
+
+const updateDoc = (docRef: any, data: any) => {
+  const cleaned = cleanForFirestore(data);
+  return rawUpdateDoc(docRef, cleaned);
+};
+
+const isPhantomUserDoc = (raw: any, docId?: string): boolean => {
+  if (!raw || typeof raw !== 'object') return true;
+  const resolvedId =
+    (typeof raw.id === 'string' && raw.id.trim()) ||
+    (typeof docId === 'string' && docId.trim()) ||
+    '';
+  if (!resolvedId || resolvedId === 'guest') return true;
+  const hasName =
+    typeof raw.name === 'string' && raw.name.trim().length > 0 && raw.name.trim() !== 'Usuario';
+  const hasFirstName =
+    typeof raw.firstName === 'string' &&
+    raw.firstName.trim().length > 0 &&
+    raw.firstName.trim() !== 'Usuario';
+  const hasUsername =
+    typeof raw.username === 'string' &&
+    raw.username.trim().length > 0 &&
+    raw.username.trim() !== 'usuario';
+  const hasEmail = typeof raw.email === 'string' && raw.email.trim().length > 0;
+  return !(hasName || hasFirstName || hasUsername || hasEmail);
+};
+
+const deduplicateUsers = (list: UserProfile[]): UserProfile[] => {
+  const seen = new Set<string>();
+  const result: UserProfile[] = [];
+  for (const u of list) {
+    if (!u?.id || u.id === 'guest' || LEGACY_USER_ID_SET.has(u.id)) continue;
+    if (seen.has(u.id)) continue;
+    seen.add(u.id);
+    result.push(u);
+  }
+  return result;
 };
 
 export const normalizeUser = (u: any): UserProfile => {
@@ -131,8 +170,10 @@ export const normalizeUser = (u: any): UserProfile => {
       ? [legacyPinned, ...rawPinnedList]
       : rawPinnedList;
 
+  const resolvedId = typeof u?.id === 'string' ? u.id.trim() : '';
+
   return {
-    id: u?.id || `user-${Date.now()}`,
+    id: resolvedId,
     name: u?.name || 'Usuario',
     firstName: u?.firstName || u?.name?.split(' ')[0] || 'Usuario',
     lastName: u?.lastName || u?.name?.split(' ').slice(1).join(' ') || '',
@@ -148,8 +189,10 @@ export const normalizeUser = (u: any): UserProfile => {
     dietaryPreferences: Array.isArray(u?.dietaryPreferences) ? u.dietaryPreferences : [],
     subprofiles: Array.isArray(u?.subprofiles) ? u.subprofiles : [],
     activeSubProfileId: u?.activeSubProfileId ?? null,
-    followersCount: typeof u?.followersCount === 'number' ? u.followersCount : 0,
-    followingUserIds: Array.isArray(u?.followingUserIds) ? u.followingUserIds : [],
+    followersCount: typeof u?.followersCount === 'number' ? Math.max(0, u.followersCount) : 0,
+    followingUserIds: Array.isArray(u?.followingUserIds)
+      ? Array.from(new Set(u.followingUserIds.filter((id: any) => typeof id === 'string' && id.length > 0)))
+      : [],
     pinnedRecipeId: pinnedProfileRecipeIds[0] ?? null,
     pinnedProfileRecipeIds,
     wishlistRecipeIds: Array.isArray(u?.wishlistRecipeIds) ? u.wishlistRecipeIds : [],
@@ -312,6 +355,7 @@ interface AppContextType {
   switchActiveSubProfile: (subProfileId: string | null) => void;
   requestPasswordReset: (email: string) => Promise<{ success: boolean; message: string }>;
   followUserToggle: (targetUserId: string) => void;
+  cleanupPhantomUsers: () => Promise<{ deletedCount: number; foundCount: number; permissionDenied: boolean }>;
   authPromptTrigger: number;
   promptAuthRequired: (message?: string) => void;
 
@@ -468,6 +512,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isFirebaseReady, setIsFirebaseReady] = useState(false);
   const [authPromptTrigger, setAuthPromptTrigger] = useState<number>(0);
   const publishingScheduledRef = useRef<Set<string>>(new Set());
+  const registeringEmailsRef = useRef<Set<string>>(new Set());
+  const followCooldownRef = useRef<Record<string, number>>({});
   const usersSyncedRef = useRef(false);
   const recipesSyncedRef = useRef(false);
   const reportsSyncedRef = useRef(false);
@@ -554,9 +600,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   currentUserIdRef.current = currentUserId;
   openAccountIdsRef.current = openAccountIds;
 
-  const [users, setUsers] = useState<UserProfile[]>(() =>
-    readArrayCache(STORAGE_KEYS.USERS_CACHE, normalizeUser)
-  );
+  const [users, setUsers] = useState<UserProfile[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS_CACHE) || '[]');
+      if (!Array.isArray(raw)) return [];
+      return deduplicateUsers(
+        raw.filter((u) => !isPhantomUserDoc(u, u?.id)).map(normalizeUser)
+      );
+    } catch {
+      return [];
+    }
+  });
   const [recipes, setRecipes] = useState<Recipe[]>(() =>
     readArrayCache(STORAGE_KEYS.RECIPES_CACHE, normalizeRecipe)
   );
@@ -660,10 +714,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const explicitlyLoggedOut = localStorage.getItem(STORAGE_KEYS.IS_LOGGED_OUT) === 'true';
 
       try {
+        if (fbUser.email && ADMIN_EMAILS.has(fbUser.email.toLowerCase())) {
+          runPhantomUsersCleanup().catch(() => {});
+        }
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
         if (snap.exists()) {
-          const existing = normalizeUser(snap.data());
+          const existing = normalizeUser({ ...snap.data(), id: snap.id });
           if (existing.isBanned) {
             await signOut(auth).catch(() => {});
             setOpenAccountIds((prev) => prev.filter((id) => id !== fbUser.uid));
@@ -741,7 +798,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       collection(db, 'recipes'),
       (snapshot) => {
         const list = snapshot.docs
-          .map((d) => normalizeRecipe(d.data()))
+          .map((d) => normalizeRecipe({ ...d.data(), id: d.id }))
           .filter((r) => !LEGACY_SEED_IDS.recipes.includes(r.id));
         recipesSyncedRef.current = true;
         setRecipes(list);
@@ -757,9 +814,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubUsers = onSnapshot(
       collection(db, 'users'),
       (snapshot) => {
-        const list = snapshot.docs
-          .map((d) => normalizeUser(d.data()))
-          .filter((u) => !LEGACY_USER_ID_SET.has(u.id));
+        const canCleanupPhantom = Boolean(
+          auth.currentUser?.email && ADMIN_EMAILS.has(auth.currentUser.email.toLowerCase())
+        );
+        const validUsers: UserProfile[] = [];
+        snapshot.docs.forEach((d) => {
+          const raw = d.data();
+          if (LEGACY_USER_ID_SET.has(d.id)) return;
+          if (isPhantomUserDoc(raw, d.id)) {
+            if (canCleanupPhantom) {
+              deleteDoc(doc(db, 'users', d.id)).catch(() => {});
+            }
+            return;
+          }
+          validUsers.push(normalizeUser({ ...raw, id: d.id }));
+        });
+        const list = deduplicateUsers(validUsers);
         usersSyncedRef.current = true;
         setUsers(list);
         writeCache(STORAGE_KEYS.USERS_CACHE, list);
@@ -773,7 +843,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       collection(db, 'recipe_comments'),
       (snapshot) => {
         const list = snapshot.docs
-          .map((d) => normalizeComment(d.data()))
+          .map((d) => normalizeComment({ ...d.data(), id: d.id }))
           .filter((c) => !LEGACY_SEED_IDS.recipe_comments.includes(c.id));
         setComments(list);
         writeCache(STORAGE_KEYS.COMMENTS_CACHE, list);
@@ -799,7 +869,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
 
         const list = snapshot.docs
-          .map((d) => normalizeForumTopic(d.data()))
+          .map((d) => normalizeForumTopic({ ...d.data(), id: d.id }))
           .filter((t) => !isObsoleteForumTopic(t));
         setForumTopics(list);
         writeCache(STORAGE_KEYS.FORUM_TOPICS_CACHE, list);
@@ -813,7 +883,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       collection(db, 'forum_replies'),
       (snapshot) => {
         const list = snapshot.docs
-          .map((d) => normalizeForumReply(d.data()))
+          .map((d) => normalizeForumReply({ ...d.data(), id: d.id }))
           .filter((r) => !LEGACY_SEED_IDS.forum_replies.includes(r.id));
         setForumReplies(list);
         writeCache(STORAGE_KEYS.FORUM_REPLIES_CACHE, list);
@@ -828,7 +898,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (snapshot) => {
         reportsSyncedRef.current = true;
         const list = snapshot.docs
-          .map((d) => d.data() as ModerationReport)
+          .map((d) => ({ ...(d.data() as ModerationReport), id: d.id }))
           .filter((r) => !LEGACY_SEED_IDS.moderation_reports.includes(r.id))
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setReports(list);
@@ -843,7 +913,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       collection(db, 'recipe_collections'),
       (snapshot) => {
         const list = snapshot.docs
-          .map((d) => d.data() as RecipeCollection)
+          .map((d) => ({ ...(d.data() as RecipeCollection), id: d.id }))
           .filter((c) => !LEGACY_SEED_IDS.recipe_collections.includes(c.id));
         setCollections(list);
         writeCache(STORAGE_KEYS.COLLECTIONS_CACHE, list);
@@ -857,7 +927,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       collection(db, 'notifications'),
       (snapshot) => {
         const list = snapshot.docs
-          .map((d) => d.data() as AppNotification)
+          .map((d) => ({ ...(d.data() as AppNotification), id: d.id }))
           .filter((n) => !LEGACY_SEED_IDS.notifications.includes(n.id))
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setNotifications(list);
@@ -871,7 +941,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubInventory = onSnapshot(
       collection(db, 'store_inventory'),
       (snapshot) => {
-        const list = snapshot.docs.map((d) => normalizeStoreInventoryItem(d.data()));
+        const list = snapshot.docs.map((d) => normalizeStoreInventoryItem({ ...d.data(), id: d.id }));
         setStoreInventory(list);
         writeCache(STORAGE_KEYS.STORE_INVENTORY_CACHE, list);
       },
@@ -1217,7 +1287,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const fbUser = cred.user;
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
-        let profile = snap.exists() ? normalizeUser(snap.data()) : null;
+        let profile = snap.exists() ? normalizeUser({ ...snap.data(), id: snap.id }) : null;
         if (profile?.isBanned) {
           await signOut(auth).catch(() => {});
           const msg = 'Tu cuenta ha sido suspendida por moderación.';
@@ -1310,7 +1380,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
         const snap = await getDocs(q);
         if (!snap.empty) {
-          found = normalizeUser(snap.docs[0].data());
+          found = normalizeUser({ ...snap.docs[0].data(), id: snap.docs[0].id });
         }
       } catch {}
     }
@@ -1329,7 +1399,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const userSnap = await getDoc(doc(db, 'users', uid));
       let activeProfile: UserProfile;
       if (userSnap.exists()) {
-        activeProfile = normalizeUser(userSnap.data());
+        activeProfile = normalizeUser({ ...userSnap.data(), id: userSnap.id });
       } else if (found) {
         activeProfile = found;
       } else {
@@ -1397,7 +1467,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (!found.passwordHash && legacyMatches) {
-        setDoc(doc(db, 'users', found.id), { passwordHash: inputHash, password: null }, { merge: true }).catch(() => {});
+        updateDoc(doc(db, 'users', found.id), { passwordHash: inputHash, password: null }).catch(() => {});
       }
 
       persistSessionFlags(found.id, remember30Days);
@@ -1428,102 +1498,114 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    let emailExists = users.some((u) => u.email.toLowerCase() === cleanEmail);
-    if (!emailExists) {
-      try {
-        const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
-        const snap = await getDocs(q);
-        emailExists = !snap.empty;
-      } catch {}
-    }
-
-    if (emailExists) {
+    if (registeringEmailsRef.current.has(cleanEmail)) {
       return {
         success: false,
-        message: 'Ya existe una cuenta registrada con este correo electrónico. Por favor inicia sesión.',
+        message: 'Ya estamos procesando el registro de este correo electrónico.',
       };
     }
+    registeringEmailsRef.current.add(cleanEmail);
 
-    let uid = `user-${Date.now()}`;
     try {
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
-      uid = cred.user.uid;
-    } catch (authErr: any) {
-      const code = authErr?.code || '';
-      if (code === 'auth/email-already-in-use') {
+      let emailExists = users.some((u) => u.email.toLowerCase() === cleanEmail);
+      if (!emailExists) {
+        try {
+          const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
+          const snap = await getDocs(q);
+          emailExists = !snap.empty;
+        } catch {}
+      }
+
+      if (emailExists) {
         return {
           success: false,
           message: 'Ya existe una cuenta registrada con este correo electrónico. Por favor inicia sesión.',
         };
       }
-      if (code === 'auth/invalid-email') {
-        return {
-          success: false,
-          message: 'El formato del correo electrónico no es válido.',
-        };
+
+      let uid = `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+        uid = cred.user.uid;
+      } catch (authErr: any) {
+        const code = authErr?.code || '';
+        if (code === 'auth/email-already-in-use') {
+          return {
+            success: false,
+            message: 'Ya existe una cuenta registrada con este correo electrónico. Por favor inicia sesión.',
+          };
+        }
+        if (code === 'auth/invalid-email') {
+          return {
+            success: false,
+            message: 'El formato del correo electrónico no es válido.',
+          };
+        }
+        if (code === 'auth/weak-password') {
+          return {
+            success: false,
+            message: 'La contraseña es demasiado débil. Usa al menos 6 caracteres.',
+          };
+        }
+        // If email/password provider is disabled in project console, continue persisting account securely with SHA-256 hash in Firestore
+        if (code !== 'auth/operation-not-allowed') {
+          console.warn('Auth registration fallback to Firestore:', code);
+        }
       }
-      if (code === 'auth/weak-password') {
-        return {
-          success: false,
-          message: 'La contraseña es demasiado débil. Usa al menos 6 caracteres.',
-        };
+
+      const passwordHash = await hashPasswordSha256(params.password);
+      const fullName = `${cleanFirst} ${cleanLast}`;
+      const baseUsername =
+        `${cleanFirst.toLowerCase().replace(/[^a-z0-9]/g, '')}_${cleanLast.toLowerCase().replace(/[^a-z0-9]/g, '')}` ||
+        `usuario_${Date.now()}`;
+      const usernameTaken = users.some((u) => u.username.toLowerCase() === baseUsername);
+      const cleanUsername = usernameTaken ? `${baseUsername}_${String(Date.now()).slice(-4)}` : baseUsername;
+      const isAdminEmail = ADMIN_EMAILS.has(cleanEmail);
+
+      const newUser: UserProfile = {
+        id: uid,
+        name: fullName,
+        firstName: cleanFirst,
+        lastName: cleanLast,
+        gender: params.gender || 'Prefiero no decirlo',
+        username: cleanUsername,
+        email: cleanEmail,
+        password: null as any,
+        passwordHash,
+        avatar: DEFAULT_AVATAR,
+        role: isAdminEmail ? 'admin' : 'usuario',
+        bio: 'Nuevo aficionado a la cocina y miembro activo de la comunidad Gusto.',
+        specialties: ['Cocina Casera'],
+        dietaryPreferences: [],
+        subprofiles: [],
+        activeSubProfileId: null,
+        followersCount: 0,
+        followingUserIds: [],
+        pinnedRecipeId: null,
+        pinnedProfileRecipeIds: [],
+        wishlistRecipeIds: [],
+        location: 'CABA - Belgrano',
+        isBanned: false,
+      };
+
+      try {
+        await setDoc(doc(db, 'users', newUser.id), newUser);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${newUser.id}`);
       }
-      // If email/password provider is disabled in project console, continue persisting account securely with SHA-256 hash in Firestore
-      if (code !== 'auth/operation-not-allowed') {
-        console.warn('Auth registration fallback to Firestore:', code);
-      }
+
+      setUsers((prev) => {
+        const next = deduplicateUsers([newUser, ...prev.filter((u) => u.id !== newUser.id)]);
+        writeCache(STORAGE_KEYS.USERS_CACHE, next);
+        return next;
+      });
+      persistSessionFlags(newUser.id, true);
+
+      showToast(`¡Cuenta creada con éxito! Bienvenido a Gusto, ${cleanFirst}.`);
+      return { success: true, message: 'Usuario registrado con éxito.' };
+    } finally {
+      registeringEmailsRef.current.delete(cleanEmail);
     }
-
-    const passwordHash = await hashPasswordSha256(params.password);
-    const fullName = `${cleanFirst} ${cleanLast}`;
-    const baseUsername =
-      `${cleanFirst.toLowerCase().replace(/[^a-z0-9]/g, '')}_${cleanLast.toLowerCase().replace(/[^a-z0-9]/g, '')}` ||
-      `usuario_${Date.now()}`;
-    const usernameTaken = users.some((u) => u.username.toLowerCase() === baseUsername);
-    const cleanUsername = usernameTaken ? `${baseUsername}_${String(Date.now()).slice(-4)}` : baseUsername;
-    const isAdminEmail = ADMIN_EMAILS.has(cleanEmail);
-
-    const newUser: UserProfile = {
-      id: uid,
-      name: fullName,
-      firstName: cleanFirst,
-      lastName: cleanLast,
-      gender: params.gender || 'Prefiero no decirlo',
-      username: cleanUsername,
-      email: cleanEmail,
-      password: null as any,
-      passwordHash,
-      avatar: DEFAULT_AVATAR,
-      role: isAdminEmail ? 'admin' : 'usuario',
-      bio: 'Nuevo aficionado a la cocina y miembro activo de la comunidad Gusto.',
-      specialties: ['Cocina Casera'],
-      dietaryPreferences: [],
-      subprofiles: [],
-      activeSubProfileId: null,
-      followersCount: 0,
-      followingUserIds: [],
-      pinnedRecipeId: null,
-      pinnedProfileRecipeIds: [],
-      wishlistRecipeIds: [],
-      location: 'CABA - Belgrano',
-      isBanned: false,
-    };
-
-    try {
-      await setDoc(doc(db, 'users', newUser.id), newUser);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${newUser.id}`);
-    }
-
-    setUsers((prev) => {
-      const next = [newUser, ...prev.filter((u) => u.id !== newUser.id)];
-      writeCache(STORAGE_KEYS.USERS_CACHE, next);
-      return next;
-    });
-    persistSessionFlags(newUser.id, true);
-
-    showToast(`¡Cuenta creada con éxito! Bienvenido a Gusto, ${cleanFirst}.`);
-    return { success: true, message: 'Usuario registrado con éxito.' };
   };
 
   const requestPasswordReset = async (
@@ -1558,13 +1640,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateUserRole = (userId: string, newRole: UserRole) => {
+    const targetUser = users.find((u) => u.id === userId);
+    if (!targetUser) return;
     setUsers((prev) => {
       const next = prev.map((u) => (u.id === userId ? { ...u, role: newRole } : u));
       writeCache(STORAGE_KEYS.USERS_CACHE, next);
       return next;
     });
-    const targetUser = users.find((u) => u.id === userId);
-    setDoc(doc(db, 'users', userId), { role: newRole }, { merge: true }).catch((err) =>
+    updateDoc(doc(db, 'users', userId), { role: newRole }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`)
     );
     if (userId !== currentUser.id) {
@@ -1586,7 +1669,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // RF-03: PROFILE & SUB-PROFILES
   // -------------------------------------------------------------
   const updateUserProfile = (data: Partial<UserProfile>) => {
-    if (!isAuthenticated || !currentUserId) {
+    if (!isAuthenticated || !currentUserId || currentUser.id === 'guest') {
       promptAuthRequired('Inicia sesión para actualizar tu perfil.');
       return;
     }
@@ -1597,7 +1680,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
 
-    setDoc(doc(db, 'users', currentUser.id), { ...data, updatedAt: new Date().toISOString() }, { merge: true }).catch((err) =>
+    updateDoc(doc(db, 'users', currentUser.id), { ...data, updatedAt: new Date().toISOString() }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`)
     );
     showToast('Perfil actualizado con éxito.');
@@ -1605,19 +1688,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateUserLocation = (location: string) => {
     const normalized = normalizeZone(location);
-    if (!isAuthenticated || !currentUserId) return;
+    if (!isAuthenticated || !currentUserId || currentUser.id === 'guest') return;
     setUsers((prev) => {
       const next = prev.map((u) => (u.id === currentUser.id ? { ...u, location: normalized } : u));
       writeCache(STORAGE_KEYS.USERS_CACHE, next);
       return next;
     });
-    setDoc(doc(db, 'users', currentUser.id), { location: normalized }, { merge: true }).catch((err) =>
+    updateDoc(doc(db, 'users', currentUser.id), { location: normalized }).catch((err) =>
       console.warn('Firestore updateUserLocation notice:', err)
     );
   };
 
   const addSubProfile = (name: string, relation: string, dietaryRestrictions: DietaryTag[]) => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !currentUserId || currentUser.id === 'guest') {
       promptAuthRequired('Inicia sesión para crear subperfiles.');
       return;
     }
@@ -1646,14 +1729,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       writeCache(STORAGE_KEYS.USERS_CACHE, next);
       return next;
     });
-    setDoc(doc(db, 'users', currentUser.id), { subprofiles: nextSubs }, { merge: true }).catch((err) =>
+    updateDoc(doc(db, 'users', currentUser.id), { subprofiles: nextSubs }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`)
     );
     showToast(`Subperfil familiar "${newSub.name}" agregado.`);
   };
 
   const deleteSubProfile = (subProfileId: string) => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !currentUserId || currentUser.id === 'guest') return;
     const nextSubs = (currentUser.subprofiles || []).filter((s) => s.id !== subProfileId);
     const nextActive = currentUser.activeSubProfileId === subProfileId ? null : currentUser.activeSubProfileId ?? null;
 
@@ -1664,22 +1747,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       writeCache(STORAGE_KEYS.USERS_CACHE, next);
       return next;
     });
-    setDoc(
-      doc(db, 'users', currentUser.id),
-      { subprofiles: nextSubs, activeSubProfileId: nextActive },
-      { merge: true }
-    ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`));
+    updateDoc(doc(db, 'users', currentUser.id), {
+      subprofiles: nextSubs,
+      activeSubProfileId: nextActive,
+    }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`));
     showToast('Subperfil eliminado.');
   };
 
   const switchActiveSubProfile = (subProfileId: string | null) => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !currentUserId || currentUser.id === 'guest') return;
     setUsers((prev) => {
       const next = prev.map((u) => (u.id === currentUser.id ? { ...u, activeSubProfileId: subProfileId } : u));
       writeCache(STORAGE_KEYS.USERS_CACHE, next);
       return next;
     });
-    setDoc(doc(db, 'users', currentUser.id), { activeSubProfileId: subProfileId }, { merge: true }).catch((err) =>
+    updateDoc(doc(db, 'users', currentUser.id), { activeSubProfileId: subProfileId }).catch((err) =>
       console.warn('Firestore switchActiveSubProfile notice:', err)
     );
     if (subProfileId) {
@@ -1694,54 +1776,153 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // RF-19: FOLLOW / UNFOLLOW PROFILES
   // -------------------------------------------------------------
   const followUserToggle = (targetUserId: string) => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !currentUserId || currentUser.id === 'guest') {
       promptAuthRequired('Inicia sesión para seguir a otros cocineros.');
       return;
     }
-    if (targetUserId === currentUser.id) return;
 
-    const currentFollowing = currentUser.followingUserIds || [];
-    const isFollowing = currentFollowing.includes(targetUserId);
+    const cleanTargetId = typeof targetUserId === 'string' ? targetUserId.trim() : '';
+    if (!cleanTargetId || cleanTargetId === 'guest' || cleanTargetId === currentUser.id) return;
+
+    const nowMs = Date.now();
+    const lastTapMs = followCooldownRef.current[cleanTargetId] || 0;
+    if (nowMs - lastTapMs < 300) return;
+    followCooldownRef.current[cleanTargetId] = nowMs;
+
+    const latestUsers = usersRef.current;
+    const validIds = new Set(latestUsers.map((u) => u.id));
+    const latestCurrentUser = latestUsers.find((u) => u.id === currentUser.id);
+    const targetUser = latestUsers.find((u) => u.id === cleanTargetId);
+
+    if (!latestCurrentUser) {
+      showToast('Sincronizando tu perfil. Intenta nuevamente en un segundo.', 'warning');
+      return;
+    }
+    if (!targetUser || isPhantomUserDoc(targetUser, targetUser.id)) {
+      showToast('Este perfil de cocinero ya no se encuentra disponible.', 'warning');
+      return;
+    }
+
+    const currentFollowing = Array.from(
+      new Set((latestCurrentUser.followingUserIds || []).filter((id) => id && validIds.has(id) && id !== latestCurrentUser.id))
+    );
+    const isFollowing = currentFollowing.includes(cleanTargetId);
     const nextFollowing = isFollowing
-      ? currentFollowing.filter((id) => id !== targetUserId)
-      : [...currentFollowing, targetUserId];
+      ? currentFollowing.filter((id) => id !== cleanTargetId)
+      : [...currentFollowing, cleanTargetId];
 
-    const targetUser = users.find((u) => u.id === targetUserId);
-    const nextFollowersCount = targetUser
-      ? isFollowing
-        ? Math.max(0, targetUser.followersCount - 1)
-        : targetUser.followersCount + 1
-      : 0;
+    const nextFollowersCount = isFollowing
+      ? Math.max(0, (targetUser.followersCount || 0) - 1)
+      : (targetUser.followersCount || 0) + 1;
 
     setUsers((prev) => {
       const next = prev.map((u) => {
-        if (u.id === currentUser.id) return { ...u, followingUserIds: nextFollowing };
-        if (u.id === targetUserId) return { ...u, followersCount: nextFollowersCount };
+        if (u.id === latestCurrentUser.id) return { ...u, followingUserIds: nextFollowing };
+        if (u.id === cleanTargetId) return { ...u, followersCount: nextFollowersCount };
         return u;
       });
+      usersRef.current = next;
       writeCache(STORAGE_KEYS.USERS_CACHE, next);
       return next;
     });
 
-    setDoc(doc(db, 'users', currentUser.id), { followingUserIds: nextFollowing }, { merge: true }).catch((err) =>
-      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`)
+    updateDoc(doc(db, 'users', latestCurrentUser.id), { followingUserIds: nextFollowing }).catch((err) =>
+      handleFirestoreError(err, OperationType.UPDATE, `users/${latestCurrentUser.id}`)
     );
-    setDoc(doc(db, 'users', targetUserId), { followersCount: nextFollowersCount }, { merge: true }).catch((err) =>
+    updateDoc(doc(db, 'users', cleanTargetId), { followersCount: nextFollowersCount }).catch((err) =>
       console.warn('Firestore followUserToggle target notice:', err)
     );
 
     if (!isFollowing) {
-      if (targetUser) {
-        dispatchNotification({
-          userId: targetUserId,
-          title: 'Nuevo seguidor',
-          message: `${currentUser.name} ha comenzado a seguir tu perfil de cocina.`,
-          type: 'follow',
-        });
-      }
+      dispatchNotification({
+        userId: cleanTargetId,
+        title: 'Nuevo seguidor',
+        message: `${latestCurrentUser.name} ha comenzado a seguir tu perfil de cocina.`,
+        type: 'follow',
+      });
       showToast('¡Ahora sigues a este creador!');
     } else {
       showToast('Has dejado de seguir a este perfil.');
+    }
+  };
+
+  const runPhantomUsersCleanup = async (): Promise<{
+    deletedCount: number;
+    foundCount: number;
+    permissionDenied: boolean;
+  }> => {
+    const snap = await getDocs(collection(db, 'users'));
+    const phantomIds: string[] = [];
+    const validUserDocs: Array<{ id: string; followingUserIds: string[] }> = [];
+
+    snap.docs.forEach((d) => {
+      const raw = d.data();
+      if (isPhantomUserDoc(raw, d.id)) {
+        phantomIds.push(d.id);
+      } else {
+        validUserDocs.push({
+          id: d.id,
+          followingUserIds: Array.isArray(raw?.followingUserIds) ? raw.followingUserIds : [],
+        });
+      }
+    });
+
+    if (phantomIds.length === 0) {
+      return { deletedCount: 0, foundCount: 0, permissionDenied: false };
+    }
+
+    const phantomSet = new Set(phantomIds);
+    let deletedCount = 0;
+    let permissionDenied = false;
+
+    for (const pid of phantomIds) {
+      try {
+        await deleteDoc(doc(db, 'users', pid));
+        deletedCount += 1;
+      } catch (err: any) {
+        if (err?.code === 'permission-denied') {
+          permissionDenied = true;
+        }
+      }
+    }
+
+    if (deletedCount > 0) {
+      for (const u of validUserDocs) {
+        const cleanedFollowing = u.followingUserIds.filter((fid) => fid && !phantomSet.has(fid));
+        if (cleanedFollowing.length !== u.followingUserIds.length) {
+          updateDoc(doc(db, 'users', u.id), { followingUserIds: cleanedFollowing }).catch(() => {});
+        }
+      }
+    }
+
+    return { deletedCount, foundCount: phantomIds.length, permissionDenied };
+  };
+
+  const cleanupPhantomUsers = async () => {
+    if (currentUser.role !== 'admin') {
+      showToast('Solo un Administrador puede limpiar registros en Firebase.', 'warning');
+      return { deletedCount: 0, foundCount: 0, permissionDenied: true };
+    }
+
+    try {
+      const result = await runPhantomUsersCleanup();
+      if (result.foundCount === 0) {
+        showToast('No se encontraron registros incompletos en la colección de usuarios.');
+      } else if (result.permissionDenied && result.deletedCount === 0) {
+        showToast(
+          `Se detectaron ${result.foundCount} registros vacíos, pero necesitas iniciar sesión con Google como administrador para eliminarlos desde la app.`,
+          'warning'
+        );
+      } else {
+        showToast(
+          `Se eliminaron ${result.deletedCount} registro(s) vacío(s) de la colección de usuarios en Firebase.`
+        );
+      }
+      return result;
+    } catch (err) {
+      console.warn('Error cleaning phantom users:', err);
+      showToast('No se pudo completar la limpieza de usuarios vacíos.', 'error');
+      return { deletedCount: 0, foundCount: 0, permissionDenied: false };
     }
   };
 
@@ -1991,15 +2172,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
       .forEach((u) => {
         const nextPinnedProfile = (u.pinnedProfileRecipeIds || []).filter((rid) => rid !== id);
-        setDoc(
-          doc(db, 'users', u.id),
-          {
-            wishlistRecipeIds: (u.wishlistRecipeIds || []).filter((rid) => rid !== id),
-            pinnedProfileRecipeIds: nextPinnedProfile,
-            pinnedRecipeId: nextPinnedProfile[0] ?? (u.pinnedRecipeId === id ? null : u.pinnedRecipeId ?? null),
-          },
-          { merge: true }
-        ).catch(console.warn);
+        updateDoc(doc(db, 'users', u.id), {
+          wishlistRecipeIds: (u.wishlistRecipeIds || []).filter((rid) => rid !== id),
+          pinnedProfileRecipeIds: nextPinnedProfile,
+          pinnedRecipeId: nextPinnedProfile[0] ?? (u.pinnedRecipeId === id ? null : u.pinnedRecipeId ?? null),
+        }).catch(console.warn);
       });
 
     collections
@@ -2090,11 +2267,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
 
-    setDoc(
-      doc(db, 'users', currentUser.id),
-      { pinnedProfileRecipeIds: nextPinned, pinnedRecipeId: nextPrimaryPin },
-      { merge: true }
-    ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`));
+    updateDoc(doc(db, 'users', currentUser.id), {
+      pinnedProfileRecipeIds: nextPinned,
+      pinnedRecipeId: nextPrimaryPin,
+    }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`));
 
     showToast(
       isAlreadyPinned
@@ -2603,7 +2779,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const ref = doc(db, 'store_inventory', docId);
         const snap = await getDoc(ref);
         if (snap.exists()) {
-          const existing = normalizeStoreInventoryItem(snap.data());
+          const existing = normalizeStoreInventoryItem({ ...snap.data(), id: snap.id });
           verifiedItems.push(existing);
         } else {
           const created = buildDefaultInventoryRecord(ing, zone);
@@ -2782,7 +2958,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       writeCache(STORAGE_KEYS.USERS_CACHE, next);
       return next;
     });
-    setDoc(doc(db, 'users', currentUser.id), { wishlistRecipeIds: nextList }, { merge: true }).catch((err) =>
+    updateDoc(doc(db, 'users', currentUser.id), { wishlistRecipeIds: nextList }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`)
     );
 
@@ -2923,7 +3099,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           writeCache(STORAGE_KEYS.USERS_CACHE, next);
           return next;
         });
-        setDoc(doc(db, 'users', report.targetId), { isBanned: true }, { merge: true }).catch(console.warn);
+        updateDoc(doc(db, 'users', report.targetId), { isBanned: true }).catch(console.warn);
         dispatchNotification({
           userId: report.targetId,
           title: 'Cuenta restringida por moderación',
@@ -3485,6 +3661,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         switchActiveSubProfile,
         requestPasswordReset,
         followUserToggle,
+        cleanupPhantomUsers,
         authPromptTrigger,
         promptAuthRequired,
 
