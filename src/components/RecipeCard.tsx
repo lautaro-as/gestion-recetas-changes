@@ -9,6 +9,9 @@ interface RecipeCardProps {
   onOpenReport?: (recipe: Recipe) => void;
   onEditRecipe?: (recipe: Recipe) => void;
   searchMatchReasons?: { type: string; label: string }[];
+  enableProfilePin?: boolean;
+  isProfilePinned?: boolean;
+  onToggleProfilePin?: (recipe: Recipe) => void;
 }
 
 export const RecipeCard: React.FC<RecipeCardProps> = ({
@@ -17,6 +20,9 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
   onOpenReport,
   onEditRecipe,
   searchMatchReasons,
+  enableProfilePin = false,
+  isProfilePinned = false,
+  onToggleProfilePin,
 }) => {
   const {
     currentUser,
@@ -28,6 +34,7 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
     toggleCompareRecipe,
     addRecipeIngredientsToCart,
     togglePinRecipe,
+    toggleProfilePinRecipe,
     setPrintableRecipe,
     exportRecipePdf,
     exportRecipeText,
@@ -56,7 +63,9 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
   );
   const isStaff = currentUser?.role === 'editor' || currentUser?.role === 'admin';
   const canEdit = isAuthor || isCoAuthor || isStaff;
-  const canPin = isStaff;
+  const canPinCatalog = isStaff;
+  const isOwnerPublished = isAuthor && recipe.status === 'published';
+  const canPinProfile = enableProfilePin && isOwnerPublished;
   const canDelete = isAuthor || isStaff;
 
   const totalTime = recipe.prepTimeMin + recipe.cookTimeMin;
@@ -95,7 +104,13 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
 
         {/* Pinned / Status Badges on image if applicable */}
         <div className="absolute bottom-3 left-3 flex flex-wrap gap-1">
-          {recipe.isPinned && (
+          {isProfilePinned && (
+            <span className="bg-[#835500] text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full shadow-sm flex items-center gap-1">
+              <span className="material-symbols-outlined text-[12px]">push_pin</span>
+              Fijada en perfil
+            </span>
+          )}
+          {recipe.isPinned && !isProfilePinned && (
             <span className="bg-[#E09F3E] text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full shadow-sm flex items-center gap-1">
               <span className="material-symbols-outlined text-[12px]">push_pin</span>
               Fijada
@@ -113,30 +128,66 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
           )}
         </div>
 
-        {/* Action icons container: Direct Pin (solo admin/editor) and Wishlist */}
+        {/* Action icons container: Profile Pin (RF-17), Catalog Pin (staff) and Wishlist */}
         <div className="absolute bottom-3 right-3 flex items-center gap-1.5 z-10">
-          {canPin && (
+          {canPinProfile ? (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                togglePinRecipe(recipe.id);
+                if (onToggleProfilePin) {
+                  onToggleProfilePin(recipe);
+                } else {
+                  toggleProfilePinRecipe(recipe.id);
+                }
               }}
-              aria-label={recipe.isPinned ? "Desfijar receta" : "Fijar receta al inicio del catálogo"}
-              title={recipe.isPinned ? "Receta fijada al inicio (clic para desfijar)" : "Fijar receta al inicio del catálogo (máx. 3)"}
+              aria-label={isProfilePinned ? 'Desfijar de mi perfil' : 'Fijar receta en mi perfil'}
+              title={
+                isProfilePinned
+                  ? 'Receta fijada en tu perfil (clic para desfijar)'
+                  : 'Fijar receta en la parte superior de tu perfil'
+              }
               className={`w-8 h-8 rounded-full backdrop-blur-md flex items-center justify-center shadow-sm transition-all cursor-pointer ${
-                recipe.isPinned
-                  ? 'bg-[#E09F3E] text-white ring-2 ring-white scale-105 shadow-md'
-                  : 'bg-white/85 text-[#5A3900] hover:bg-[#E09F3E] hover:text-white'
+                isProfilePinned
+                  ? 'bg-[#835500] text-white ring-2 ring-white scale-105 shadow-md'
+                  : 'bg-white/90 text-[#5A3900] hover:bg-[#835500] hover:text-white'
               }`}
             >
               <span
                 className="material-symbols-outlined text-[17px]"
-                style={recipe.isPinned ? { fontVariationSettings: "'FILL' 1" } : {}}
+                style={isProfilePinned ? { fontVariationSettings: "'FILL' 1" } : {}}
               >
                 push_pin
               </span>
             </button>
+          ) : (
+            canPinCatalog && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePinRecipe(recipe.id);
+                }}
+                aria-label={recipe.isPinned ? 'Desfijar receta' : 'Fijar receta al inicio del catálogo'}
+                title={
+                  recipe.isPinned
+                    ? 'Receta fijada al inicio (clic para desfijar)'
+                    : 'Fijar receta al inicio del catálogo (máx. 3)'
+                }
+                className={`w-8 h-8 rounded-full backdrop-blur-md flex items-center justify-center shadow-sm transition-all cursor-pointer ${
+                  recipe.isPinned
+                    ? 'bg-[#E09F3E] text-white ring-2 ring-white scale-105 shadow-md'
+                    : 'bg-white/85 text-[#5A3900] hover:bg-[#E09F3E] hover:text-white'
+                }`}
+              >
+                <span
+                  className="material-symbols-outlined text-[17px]"
+                  style={recipe.isPinned ? { fontVariationSettings: "'FILL' 1" } : {}}
+                >
+                  push_pin
+                </span>
+              </button>
+            )
           )}
 
           <button
@@ -293,8 +344,8 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
               <button
                 type="button"
                 onClick={handleAddToCart}
-                aria-label="Añadir ingredientes al carrito"
-                title="Añadir ingredientes al carrito"
+                aria-label="Comprar ingredientes"
+                title="Comprar ingredientes"
                 className={`w-9 h-9 rounded-full flex items-center justify-center transition-all shadow-sm cursor-pointer ${
                   cartSuccess
                     ? 'bg-[#E09F3E] text-white'
@@ -352,20 +403,50 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
 
               {menuOpen && (
                 <div
-                  className="absolute right-0 bottom-full mb-2 w-48 bg-white rounded-2xl shadow-xl border border-stone-200 py-1.5 z-40 text-xs"
+                  className="absolute right-0 bottom-full mb-2 w-52 bg-white rounded-2xl shadow-xl border border-stone-200 py-1.5 z-40 text-xs"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {canPin && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      handleAddToCart(e);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 text-left hover:bg-amber-50 flex items-center gap-2 text-[#835500] font-semibold cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">shopping_cart</span>
+                    <span>Comprar ingredientes</span>
+                  </button>
+
+                  {isOwnerPublished && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onToggleProfilePin) {
+                          onToggleProfilePin(recipe);
+                        } else {
+                          toggleProfilePinRecipe(recipe.id);
+                        }
+                        setMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-amber-50 flex items-center gap-2 text-[#835500] font-medium cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">push_pin</span>
+                      <span>{isProfilePinned ? 'Desfijar de mi perfil' : 'Fijar en mi perfil'}</span>
+                    </button>
+                  )}
+
+                  {canPinCatalog && (
                     <button
                       type="button"
                       onClick={() => {
                         togglePinRecipe(recipe.id);
                         setMenuOpen(false);
                       }}
-                      className="w-full px-3 py-2 text-left hover:bg-stone-50 flex items-center gap-2 text-stone-700"
+                      className="w-full px-3 py-2 text-left hover:bg-stone-50 flex items-center gap-2 text-stone-700 cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-[16px] text-[#835500]">push_pin</span>
-                      <span>{recipe.isPinned ? 'Desfijar' : 'Fijar receta'}</span>
+                      <span>{recipe.isPinned ? 'Desfijar del catálogo' : 'Fijar al catálogo'}</span>
                     </button>
                   )}
 
@@ -456,6 +537,33 @@ export const RecipeCard: React.FC<RecipeCardProps> = ({
               )}
             </div>
           </div>
+
+          {canPinProfile && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onToggleProfilePin) {
+                  onToggleProfilePin(recipe);
+                } else {
+                  toggleProfilePinRecipe(recipe.id);
+                }
+              }}
+              className={`w-full py-1.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer border ${
+                isProfilePinned
+                  ? 'bg-[#835500] text-white border-[#835500] hover:bg-[#5A3900]'
+                  : 'bg-amber-50 text-[#835500] border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              <span
+                className="material-symbols-outlined text-[15px]"
+                style={isProfilePinned ? { fontVariationSettings: "'FILL' 1" } : {}}
+              >
+                push_pin
+              </span>
+              <span>{isProfilePinned ? 'Fijada en tu perfil (Desfijar)' : 'Fijar en tu perfil'}</span>
+            </button>
+          )}
         </div>
       </div>
 

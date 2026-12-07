@@ -42,7 +42,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     switchActiveSubProfile,
     followUserToggle,
     publishScheduledNow,
-    togglePinRecipe,
+    toggleProfilePinRecipe,
     logoutUser,
     showToast,
   } = useApp();
@@ -109,14 +109,21 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const [colName, setColName] = useState('');
   const [colDesc, setColDesc] = useState('');
 
-  // Filter recipes for user - Pinned recipe always appears at the top
+  // Filter recipes for user - Pinned profile recipes always appear at the top
+  const pinnedProfileIds =
+    currentUser.pinnedProfileRecipeIds ||
+    (currentUser.pinnedRecipeId ? [currentUser.pinnedRecipeId] : []);
+
   const myCreated = recipes
     .filter((r) => r.authorId === currentUser.id && r.status === 'published')
     .sort((a, b) => {
-      const aPinned = a.id === currentUser.pinnedRecipeId || a.isPinned;
-      const bPinned = b.id === currentUser.pinnedRecipeId || b.isPinned;
+      const aIndex = pinnedProfileIds.indexOf(a.id);
+      const bIndex = pinnedProfileIds.indexOf(b.id);
+      const aPinned = aIndex !== -1;
+      const bPinned = bIndex !== -1;
       if (aPinned && !bPinned) return -1;
       if (!aPinned && bPinned) return 1;
+      if (aPinned && bPinned) return aIndex - bIndex;
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
   const myDrafts = recipes.filter((r) => r.authorId === currentUser.id && r.status === 'draft');
@@ -124,8 +131,10 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const myWishlist = recipes.filter((r) => (currentUser.wishlistRecipeIds || []).includes(r.id));
   const myCollections = collections.filter((c) => c.userId === currentUser.id);
 
-  // Pinned recipe if exists
-  const pinnedRecipe = recipes.find((r) => r.id === currentUser.pinnedRecipeId);
+  // Pinned profile recipes (in order)
+  const pinnedProfileRecipes = pinnedProfileIds
+    .map((id) => myCreated.find((r) => r.id === id))
+    .filter((r): r is Recipe => Boolean(r));
 
   // Profile search (RF-21: Búsqueda por nombre de usuario, alias o especialidad)
   const cleanProfileQuery = profileSearchQuery.trim().toLowerCase().replace(/^@/, '');
@@ -746,39 +755,44 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
       {/* 1. MIS RECETAS CREADAS */}
       {activeTab === 'creadas' && (
         <div className="space-y-6">
-          {/* Pinned recipe highlight if exists */}
-          {pinnedRecipe && (
-            <div className="p-4 rounded-3xl bg-[#FFDDB9]/40 border border-[#E09F3E]/40 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <span className="p-2 rounded-full bg-[#E09F3E] text-white">
-                  <span className="material-symbols-outlined text-[20px]">push_pin</span>
-                </span>
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#835500]">
-                    Receta Fijada al Inicio de tu Perfil
-                  </span>
-                  <h4 className="text-sm font-bold text-[#1B1C1C]">{pinnedRecipe.title}</h4>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                {(currentUser.role === 'admin' || currentUser.role === 'editor') && (
-                  <button
-                    type="button"
-                    onClick={() => togglePinRecipe(pinnedRecipe.id)}
-                    className="px-3 py-1.5 rounded-full bg-amber-100 hover:bg-amber-200 text-[#835500] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <span className="material-symbols-outlined text-[14px]">push_pin</span>
-                    <span>Desfijar</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onOpenDetail(pinnedRecipe)}
-                  className="px-4 py-1.5 rounded-full bg-white text-[#835500] text-xs font-bold shadow-xs hover:bg-[#F6F3F2] cursor-pointer"
+          {/* Pinned profile recipes highlight if exist */}
+          {pinnedProfileRecipes.length > 0 && (
+            <div className="space-y-2.5">
+              {pinnedProfileRecipes.map((pinnedRec) => (
+                <div
+                  key={pinnedRec.id}
+                  className="p-4 rounded-3xl bg-[#FFDDB9]/45 border border-[#E09F3E]/50 flex flex-col sm:flex-row items-center justify-between gap-4"
                 >
-                  Ver receta
-                </button>
-              </div>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="p-2 rounded-full bg-[#835500] text-white shrink-0">
+                      <span className="material-symbols-outlined text-[20px]">push_pin</span>
+                    </span>
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#835500]">
+                        Receta fijada en la parte superior de tu perfil
+                      </span>
+                      <h4 className="text-sm font-bold text-[#1B1C1C] truncate">{pinnedRec.title}</h4>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleProfilePinRecipe(pinnedRec.id)}
+                      className="px-3 py-1.5 rounded-full bg-amber-100 hover:bg-amber-200 text-[#835500] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">push_pin</span>
+                      <span>Desfijar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetail(pinnedRec)}
+                      className="px-4 py-1.5 rounded-full bg-white text-[#835500] text-xs font-bold shadow-xs hover:bg-[#F6F3F2] cursor-pointer"
+                    >
+                      Ver receta
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
@@ -806,6 +820,9 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   onOpenDetail={onOpenDetail}
                   onOpenReport={(r) => onOpenReport('recipe', r.id, r.title)}
                   onEditRecipe={onEditRecipe}
+                  enableProfilePin={true}
+                  isProfilePinned={pinnedProfileIds.includes(recipe.id)}
+                  onToggleProfilePin={(r) => toggleProfilePinRecipe(r.id)}
                 />
               ))}
             </div>

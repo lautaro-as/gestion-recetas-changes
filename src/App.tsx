@@ -61,6 +61,9 @@ function AppContent() {
     executeDownloadRecipePdf,
     toast,
     toastVariant,
+    isCartOpen,
+    setIsCartOpen,
+    openCart,
     promptAuthRequired,
     authPromptTrigger,
   } = useApp();
@@ -119,7 +122,6 @@ function AppContent() {
   const [selectedUserProfile, setSelectedUserProfile] = useState<UserProfile | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [recipeToEdit, setRecipeToEdit] = useState<Recipe | null>(null);
-  const [isCartOpen, setIsCartOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
   
@@ -346,7 +348,7 @@ function AppContent() {
         />
         {toast && (
           <div
-            className={`fixed bottom-6 right-6 z-50 max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
+            className={`fixed bottom-6 right-6 z-[90] max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
               toastVariant === 'warning' || toastVariant === 'error'
                 ? 'bg-amber-950 text-amber-100 border-amber-500'
                 : 'bg-stone-900 text-white border-stone-700'
@@ -376,7 +378,7 @@ function AppContent() {
             setAuthInitialMode('login');
             promptAuthRequired('Inicia sesión para ver tu carrito de compras.');
           } else {
-            setIsCartOpen(true);
+            openCart();
           }
         }}
         onOpenAuth={(mode) => {
@@ -879,7 +881,7 @@ function AppContent() {
       {/* Toast Notification Popup */}
       {toast && (
         <div
-          className={`fixed bottom-6 right-6 z-50 max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
+          className={`fixed bottom-6 right-6 z-[90] max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
             toastVariant === 'warning' || toastVariant === 'error'
               ? 'bg-amber-950 text-amber-100 border-amber-500'
               : 'bg-stone-900 text-white border-stone-700'

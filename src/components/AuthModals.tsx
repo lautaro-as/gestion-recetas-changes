@@ -13,7 +13,7 @@ export const AuthModals: React.FC<AuthModalProps> = ({
   onClose,
   initialMode = 'login',
 }) => {
-  const { loginUserWithPassword, loginWithGoogle, registerNewUser, requestPasswordReset, showToast } = useApp();
+  const { isAuthenticated, currentUser, loginUserWithPassword, loginWithGoogle, registerNewUser, requestPasswordReset, showToast } = useApp();
   const [mode, setMode] = useState<'login' | 'register' | 'recovery'>(initialMode);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -138,6 +138,12 @@ export const AuthModals: React.FC<AuthModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-6">
+          {isAuthenticated && mode !== 'recovery' && (
+            <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-900 text-xs">
+              La sesión de <strong>{currentUser.name}</strong> permanecerá abierta en este dispositivo para que puedas alternar entre cuentas cuando quieras.
+            </div>
+          )}
+
           {errorMsg && (
             <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />

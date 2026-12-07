@@ -4,7 +4,10 @@ import { useApp } from '../context/AppContext';
 import { ConfirmDeleteRecipeModal } from './ConfirmDeleteRecipeModal';
 import {
   ARGENTINA_ZONES,
+  ASSOCIATED_ECOMMERCE_STORES,
+  getAssociatedStoreSearchUrl,
   normalizeZone,
+  parseFlexibleTimestampMs,
   resolveIngredientStock,
   toLocalDateTimeInputValue,
 } from '../utils/storeInventoryUtils';
@@ -62,6 +65,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
     toggleLikeRecipe,
     toggleDislikeRecipe,
     togglePinRecipe,
+    toggleProfilePinRecipe,
     toggleWishlist,
     comparingRecipeIds,
     toggleCompareRecipe,
@@ -100,14 +104,15 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
   const [activeZone, setActiveZone] = useState<string>(() => normalizeZone(currentUser.location));
   const [isVerifyingStock, setIsVerifyingStock] = useState(false);
   const [inlineScheduledDate, setInlineScheduledDate] = useState(() => {
-    return toLocalDateTimeInputValue(Date.now() + 86400000 * 3);
+    return toLocalDateTimeInputValue(Date.now() + 5 * 60 * 1000);
   });
 
   const formatScheduledDate = (dateStr?: string | null): string => {
     if (!dateStr) return 'Fecha pendiente';
     try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return 'Fecha pendiente';
+      const ms = parseFlexibleTimestampMs(dateStr);
+      if (ms === null) return 'Fecha pendiente';
+      const d = new Date(ms);
       return d.toLocaleDateString('es-ES', {
         day: 'numeric',
         month: 'long',
@@ -126,7 +131,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
     if (initialRecipe.scheduledPublishDate) {
       setInlineScheduledDate(toLocalDateTimeInputValue(initialRecipe.scheduledPublishDate));
     } else {
-      setInlineScheduledDate(toLocalDateTimeInputValue(Date.now() + 86400000 * 3));
+      setInlineScheduledDate(toLocalDateTimeInputValue(Date.now() + 5 * 60 * 1000));
     }
     const prevBodyOverflow = document.body.style.overflow;
     const prevHtmlOverflow = document.documentElement.style.overflow;
@@ -159,6 +164,10 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
   const isDisliked = (recipe.dislikedUserIds || []).includes(currentUser?.id);
   const isInWishlist = (currentUser?.wishlistRecipeIds || []).includes(recipe.id);
   const isComparing = (comparingRecipeIds || []).includes(recipe.id);
+  const isProfilePinned = (
+    currentUser?.pinnedProfileRecipeIds ||
+    (currentUser?.pinnedRecipeId ? [currentUser.pinnedRecipeId] : [])
+  ).includes(recipe.id);
 
   const recipeComments = comments.filter((c) => c.recipeId === recipe.id);
   const rootComments = recipeComments.filter((c) => !c.parentCommentId);
@@ -282,11 +291,31 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
           </div>
 
           <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+            {isAuthor && recipe.status === 'published' && (
+              <button
+                type="button"
+                onClick={() => toggleProfilePinRecipe(recipe.id)}
+                title={
+                  isProfilePinned
+                    ? 'Fijada en tu perfil personal (clic para desfijar)'
+                    : 'Fijar receta en la parte superior de tu perfil personal'
+                }
+                className={`px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer flex items-center gap-1 text-xs font-bold ${
+                  isProfilePinned
+                    ? 'bg-[#835500] text-white shadow-xs'
+                    : 'bg-amber-50 text-[#835500] hover:bg-amber-100 border border-amber-200'
+                }`}
+              >
+                <Pin className={`w-3.5 h-3.5 ${isProfilePinned ? 'fill-current' : ''}`} />
+                <span className="hidden sm:inline">{isProfilePinned ? 'Fijada en perfil' : 'Fijar en perfil'}</span>
+              </button>
+            )}
+
             {isStaff && (
               <button
                 type="button"
                 onClick={() => togglePinRecipe(recipe.id)}
-                title={recipe.isPinned ? 'Desfijar receta' : 'Fijar receta al inicio (máx. 3)'}
+                title={recipe.isPinned ? 'Desfijar del catálogo' : 'Fijar receta al inicio del catálogo (máx. 3)'}
                 className={`p-1.5 sm:p-2 rounded-xl transition-colors cursor-pointer ${
                   recipe.isPinned ? 'bg-[#E09F3E] text-white' : 'text-stone-600 hover:bg-stone-100'
                 }`}
@@ -503,38 +532,46 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
 
               {/* Inline Schedule Date Picker */}
               {showDatePicker && (
-                <div className="w-full mt-3 p-4 bg-white rounded-2xl border border-amber-300 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full md:w-auto">
-                    <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5 shrink-0">
-                      <span className="material-symbols-outlined text-amber-600 text-[18px]">calendar_clock</span>
-                      Fecha y hora de publicación:
-                    </span>
-                    <input
-                      type="datetime-local"
-                      value={inlineScheduledDate}
-                      onChange={(e) => setInlineScheduledDate(e.target.value)}
-                      className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-stone-800 focus:ring-2 focus:ring-[#E09F3E] outline-hidden bg-white shadow-2xs"
-                    />
-                  </div>
-                  <div className="flex items-center justify-end gap-2 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-stone-100">
-                    <button
-                      type="button"
-                      onClick={() => setShowDatePicker(false)}
-                      className="px-3.5 py-2 text-xs text-stone-500 hover:text-stone-800 font-semibold cursor-pointer rounded-xl hover:bg-stone-100 transition-colors"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        changeRecipeStatus(recipe.id, 'scheduled', inlineScheduledDate);
-                        setShowDatePicker(false);
-                      }}
-                      className="px-4 py-2 bg-[#E09F3E] hover:bg-[#835500] text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5 transition-colors"
-                    >
-                      <span className="material-symbols-outlined text-[16px]">event_available</span>
-                      <span>Confirmar Programación</span>
-                    </button>
+                <div className="w-full mt-3 p-4 bg-white rounded-2xl border border-amber-300 shadow-xs space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full md:w-auto">
+                      <span className="text-xs font-bold text-stone-800 flex items-center gap-1.5 shrink-0">
+                        <span className="material-symbols-outlined text-amber-600 text-[18px]">calendar_clock</span>
+                        Fecha y hora de publicación:
+                      </span>
+                      <input
+                        type="datetime-local"
+                        min={toLocalDateTimeInputValue(Date.now() + 60000)}
+                        value={inlineScheduledDate}
+                        onChange={(e) => setInlineScheduledDate(e.target.value)}
+                        className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-stone-800 focus:ring-2 focus:ring-[#E09F3E] outline-hidden bg-white shadow-2xs"
+                      />
+                    </div>
+                    <div className="flex items-center justify-end gap-2 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-stone-100">
+                      <button
+                        type="button"
+                        onClick={() => setShowDatePicker(false)}
+                        className="px-3.5 py-2 text-xs text-stone-500 hover:text-stone-800 font-semibold cursor-pointer rounded-xl hover:bg-stone-100 transition-colors"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ms = parseFlexibleTimestampMs(inlineScheduledDate);
+                          if (ms === null || ms <= Date.now()) {
+                            showToast('Selecciona una fecha y hora futura válida para programar.', 'warning');
+                            return;
+                          }
+                          changeRecipeStatus(recipe.id, 'scheduled', inlineScheduledDate);
+                          setShowDatePicker(false);
+                        }}
+                        className="px-4 py-2 bg-[#E09F3E] hover:bg-[#835500] text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5 transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">event_available</span>
+                        <span>Confirmar Programación</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -862,17 +899,55 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                 })}
               </div>
 
-              {/* Add to Cart CTA */}
-              <button
-                type="button"
-                onClick={handleAddSelectedToCart}
-                className="w-full py-3 px-4 bg-[#E09F3E] hover:bg-[#835500] text-white font-bold rounded-full shadow-sm flex items-center justify-center gap-2 text-sm transition-all cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[20px]">shopping_cart</span>
-                {selectedIngredientIds.length > 0
-                  ? `Comprar ${selectedIngredientIds.length} ingredientes seleccionados`
-                  : 'Agregar todos los ingredientes al Carrito'}
-              </button>
+              {/* Buy Ingredients CTA & Direct External Store Links (RF-22) */}
+              <div className="space-y-3 pt-1">
+                <button
+                  type="button"
+                  onClick={handleAddSelectedToCart}
+                  className="w-full py-3 px-4 bg-[#E09F3E] hover:bg-[#835500] text-white font-bold rounded-full shadow-sm flex items-center justify-center gap-2 text-sm transition-all cursor-pointer"
+                >
+                  <ShoppingCart className="w-4 h-4" />
+                  <span>
+                    {selectedIngredientIds.length > 0
+                      ? `Comprar ${selectedIngredientIds.length} ingrediente${selectedIngredientIds.length === 1 ? '' : 's'}`
+                      : 'Comprar ingredientes'}
+                  </span>
+                </button>
+
+                {recipe.ingredients.length > 0 && (() => {
+                  const targetIngredients =
+                    selectedIngredientIds.length > 0
+                      ? recipe.ingredients.filter((i) => selectedIngredientIds.includes(i.id))
+                      : recipe.ingredients;
+                  const queryNames =
+                    targetIngredients
+                      .slice(0, 3)
+                      .map((i) => i.name)
+                      .filter(Boolean)
+                      .join(' ') || recipe.title;
+                  return (
+                    <div className="p-3 rounded-2xl bg-stone-50 border border-stone-200/90 space-y-2">
+                      <span className="block text-[11px] font-bold text-stone-700">
+                        O comprar directamente en tienda asociada:
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ASSOCIATED_ECOMMERCE_STORES.map((store) => (
+                          <a
+                            key={store.id}
+                            href={getAssociatedStoreSearchUrl(store.id, queryNames)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white hover:bg-amber-50 border border-stone-200 hover:border-amber-300 text-[11px] font-semibold text-stone-800 hover:text-[#835500] transition-colors shadow-2xs"
+                          >
+                            <span>{store.shortLabel}</span>
+                            <ExternalLink className="w-3 h-3 text-amber-700" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
 
             {/* Steps Right Column (7 cols) */}

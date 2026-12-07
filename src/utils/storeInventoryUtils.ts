@@ -347,10 +347,94 @@ export function resolveIngredientStock(
 }
 
 export function toLocalDateTimeInputValue(input?: string | number | Date | null): string {
-  const date = input ? new Date(input) : new Date();
-  const safeDate = Number.isNaN(date.getTime()) ? new Date() : date;
+  const ms = input ? parseFlexibleTimestampMs(input) : null;
+  const safeDate = ms !== null ? new Date(ms) : new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${safeDate.getFullYear()}-${pad(safeDate.getMonth() + 1)}-${pad(safeDate.getDate())}T${pad(safeDate.getHours())}:${pad(safeDate.getMinutes())}`;
+}
+
+export function parseFlexibleTimestampMs(input: unknown): number | null {
+  if (input === null || input === undefined || input === '') return null;
+  if (typeof input === 'number') {
+    return Number.isFinite(input) ? input : null;
+  }
+  if (input instanceof Date) {
+    const t = input.getTime();
+    return Number.isNaN(t) ? null : t;
+  }
+  if (typeof input === 'object' && input !== null) {
+    const obj = input as { toDate?: () => Date; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toDate === 'function') {
+      const d = obj.toDate();
+      return d && !Number.isNaN(d.getTime()) ? d.getTime() : null;
+    }
+    if (typeof obj.seconds === 'number') {
+      return obj.seconds * 1000 + Math.floor((obj.nanoseconds || 0) / 1e6);
+    }
+  }
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    // Match YYYY-MM-DDTHH:mm (or :ss) without timezone offset and parse explicitly in local time
+    const localMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+    if (localMatch) {
+      const [, y, m, d, hh, mm, ss] = localMatch;
+      const dt = new Date(
+        Number(y),
+        Number(m) - 1,
+        Number(d),
+        Number(hh),
+        Number(mm),
+        ss ? Number(ss) : 0,
+        0
+      );
+      return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+export function parseLocalDateTimeToIso(input?: string | null): string | null {
+  const ms = parseFlexibleTimestampMs(input);
+  if (ms === null) return null;
+  return new Date(ms).toISOString();
+}
+
+export const ASSOCIATED_ECOMMERCE_STORES = [
+  { id: 'Coto Digital', label: 'Coto Digital', shortLabel: 'Coto' },
+  { id: 'Carrefour Market', label: 'Carrefour Argentina', shortLabel: 'Carrefour' },
+  { id: 'Jumbo Hipermercado', label: 'Jumbo Hipermercado', shortLabel: 'Jumbo' },
+  { id: 'Supermercados Día', label: 'Supermercados Día', shortLabel: 'Día Online' },
+  { id: 'Mercado Central', label: 'Mercado Libre Supermercado', shortLabel: 'Mercado Libre' },
+];
+
+export function getAssociatedStoreSearchUrl(storeName: string, queryText: string): string {
+  const clean = (queryText || 'ingredientes cocina').trim();
+  const encoded = encodeURIComponent(clean);
+  const slug = clean
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+
+  const lowerStore = (storeName || '').toLowerCase();
+  if (lowerStore.includes('coto')) {
+    return `https://www.cotodigital3.com.ar/sitios/cdigi/browse?_dyncharset=utf-8&Ntt=${encoded}`;
+  }
+  if (lowerStore.includes('carrefour')) {
+    return `https://www.carrefour.com.ar/${encoded}?_q=${encoded}&map=ft`;
+  }
+  if (lowerStore.includes('jumbo')) {
+    return `https://www.jumbo.com.ar/${encoded}?_q=${encoded}&map=ft`;
+  }
+  if (lowerStore.includes('día') || lowerStore.includes('dia')) {
+    return `https://diaonline.supermercadosdia.com.ar/${encoded}?_q=${encoded}&map=ft`;
+  }
+  return `https://listado.mercadolibre.com.ar/${slug || 'alimentos'}`;
 }
 
 export function getFamousWeeklyRecipes(recipes: Recipe[], limit = 7): Recipe[] {
