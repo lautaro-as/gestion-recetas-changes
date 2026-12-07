@@ -79,15 +79,14 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             <button
               onClick={() => setActiveView('explorar')}
-              className="flex items-center gap-2 cursor-pointer focus:outline-none"
+              className="flex items-center gap-2.5 cursor-pointer focus:outline-none"
               type="button"
             >
-              <span
-                className="material-symbols-outlined text-[28px] text-white"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                room_service
-              </span>
+              <img
+                src="/pwa-192x192.png"
+                alt="Logo de Gusto"
+                className="w-9 h-9 rounded-xl object-cover shadow-xs ring-1 ring-white/30"
+              />
               <span className="font-display text-2xl font-bold tracking-tight text-white leading-none">
                 Gusto
               </span>
@@ -526,12 +525,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               {/* Drawer Header */}
               <div className="bg-[#E09F3E] text-white p-4 flex items-center justify-between shadow-xs shrink-0">
                 <div className="flex items-center gap-2.5">
-                  <span
-                    className="material-symbols-outlined text-[28px] text-white"
-                    style={{ fontVariationSettings: "'FILL' 1" }}
-                  >
-                    room_service
-                  </span>
+                  <img
+                    src="/pwa-192x192.png"
+                    alt="Logo de Gusto"
+                    className="w-8 h-8 rounded-xl object-cover shadow-xs ring-1 ring-white/30 shrink-0"
+                  />
                   <div>
                     <span className="font-display text-xl font-bold tracking-tight text-white leading-none block">
                       Gusto

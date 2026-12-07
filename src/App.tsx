@@ -797,12 +797,11 @@ function AppContent() {
         <div className="w-full max-w-7xl mx-auto px-6 lg:px-12 flex flex-col sm:flex-row items-center justify-between gap-6">
           <div>
             <div className="flex items-center gap-2">
-              <span
-                className="material-symbols-outlined text-[#835500] text-[28px]"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                room_service
-              </span>
+              <img
+                src="/pwa-192x192.png"
+                alt="Logo de Gusto"
+                className="w-7 h-7 rounded-lg object-cover shadow-2xs"
+              />
               <h2 className="font-display text-xl font-bold text-[#000000] tracking-tight">Gusto</h2>
             </div>
             <p className="text-xs text-[#333333] mt-1">
