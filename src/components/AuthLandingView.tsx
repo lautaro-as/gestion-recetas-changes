@@ -141,14 +141,11 @@ export const AuthLandingView: React.FC<AuthLandingViewProps> = ({
       <header className="w-full bg-[#E09F3E] text-white border-b border-[#C58529] shadow-sm">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-white shadow-inner">
-              <span
-                className="material-symbols-outlined text-[28px]"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                room_service
-              </span>
-            </div>
+            <img
+              src="/pwa-192x192.png"
+              alt="Logo de Gusto"
+              className="w-11 h-11 rounded-2xl object-cover shadow-md ring-2 ring-white/30 shrink-0"
+            />
             <div>
               <span className="font-display font-black text-2xl tracking-tight leading-none block">
                 Gusto

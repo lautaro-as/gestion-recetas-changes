@@ -33,6 +33,7 @@ export const ModerationAdminPanel: React.FC<ModerationAdminPanelProps> = ({ onOp
     currentUser,
     allUsers,
     updateUserRole,
+    cleanupPhantomUsers,
     recipes,
     showToast,
   } = useApp();
@@ -40,6 +41,7 @@ export const ModerationAdminPanel: React.FC<ModerationAdminPanelProps> = ({ onOp
   const [panelTab, setPanelTab] = useState<'reports' | 'users'>('reports');
   const [filterStatus, setFilterStatus] = useState<'pending' | 'resolved' | 'all'>('pending');
   const [userSearchQuery, setUserSearchQuery] = useState('');
+  const [isCleaningUsers, setIsCleaningUsers] = useState(false);
 
   // Modal confirmation state for deletion
   const [reportToDelete, setReportToDelete] = useState<ModerationReport | null>(null);
@@ -347,16 +349,36 @@ export const ModerationAdminPanel: React.FC<ModerationAdminPanelProps> = ({ onOp
                 </p>
               </div>
 
-              {/* User search bar */}
-              <div className="relative min-w-[260px]">
-                <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-3" />
-                <input
-                  type="text"
-                  placeholder="Buscar usuario o correo..."
-                  value={userSearchQuery}
-                  onChange={(e) => setUserSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-300 text-xs focus:ring-2 focus:ring-[#E09F3E] focus:outline-hidden"
-                />
+              {/* User search bar + cleanup action */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={isCleaningUsers}
+                  onClick={async () => {
+                    setIsCleaningUsers(true);
+                    try {
+                      await cleanupPhantomUsers();
+                    } finally {
+                      setIsCleaningUsers(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-[#835500] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                  title="Elimina registros incompletos de Firebase que solo contienen seguidores sin datos de perfil"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isCleaningUsers ? 'Limpiando...' : 'Limpiar registros vacíos'}</span>
+                </button>
+
+                <div className="relative min-w-[240px]">
+                  <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-3" />
+                  <input
+                    type="text"
+                    placeholder="Buscar usuario o correo..."
+                    value={userSearchQuery}
+                    onChange={(e) => setUserSearchQuery(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-300 text-xs focus:ring-2 focus:ring-[#E09F3E] focus:outline-hidden"
+                  />
+                </div>
               </div>
             </div>
 

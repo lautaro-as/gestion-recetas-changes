@@ -1,10 +1,11 @@
-const CACHE_VERSION = 'gusto-pwa-v1';
+const CACHE_VERSION = 'gusto-pwa-v2';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
   '/manifest.json',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
 ];
 

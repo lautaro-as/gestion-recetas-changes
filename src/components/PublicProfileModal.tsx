@@ -41,10 +41,23 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
   const isCurrentUser = user.id === currentUser.id;
   const isFollowing = (currentUser.followingUserIds || []).includes(user.id);
 
-  // User's published recipes
-  const userRecipes = recipes.filter(
-    (r) => r.authorId === user.id && r.status === 'published'
-  );
+  // User's published recipes (author's pinned recipes first)
+  const pinnedProfileIds =
+    user.pinnedProfileRecipeIds ||
+    (user.pinnedRecipeId ? [user.pinnedRecipeId] : []);
+
+  const userRecipes = recipes
+    .filter((r) => r.authorId === user.id && r.status === 'published')
+    .sort((a, b) => {
+      const aIndex = pinnedProfileIds.indexOf(a.id);
+      const bIndex = pinnedProfileIds.indexOf(b.id);
+      const aPinned = aIndex !== -1;
+      const bPinned = bIndex !== -1;
+      if (aPinned && !bPinned) return -1;
+      if (!aPinned && bPinned) return 1;
+      if (aPinned && bPinned) return aIndex - bIndex;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
   const totalLikes = userRecipes.reduce((acc, r) => acc + (r.likesCount || 0), 0);
   const totalDislikes = userRecipes.reduce((acc, r) => acc + (r.dislikesCount || 0), 0);
   const totalVotes = totalLikes + totalDislikes;
@@ -312,6 +325,7 @@ export const PublicProfileModal: React.FC<PublicProfileModalProps> = ({
                       onOpenRecipeDetail(r);
                     }}
                     onOpenReport={(r) => onOpenReport('recipe', r.id, r.title)}
+                    isProfilePinned={pinnedProfileIds.includes(recipe.id)}
                   />
                 ))}
               </div>

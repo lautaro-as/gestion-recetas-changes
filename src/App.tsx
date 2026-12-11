@@ -61,6 +61,9 @@ function AppContent() {
     executeDownloadRecipePdf,
     toast,
     toastVariant,
+    isCartOpen,
+    setIsCartOpen,
+    openCart,
     promptAuthRequired,
     authPromptTrigger,
   } = useApp();
@@ -119,7 +122,6 @@ function AppContent() {
   const [selectedUserProfile, setSelectedUserProfile] = useState<UserProfile | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [recipeToEdit, setRecipeToEdit] = useState<Recipe | null>(null);
-  const [isCartOpen, setIsCartOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
   
@@ -346,7 +348,7 @@ function AppContent() {
         />
         {toast && (
           <div
-            className={`fixed bottom-6 right-6 z-50 max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
+            className={`fixed bottom-6 right-6 z-[90] max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
               toastVariant === 'warning' || toastVariant === 'error'
                 ? 'bg-amber-950 text-amber-100 border-amber-500'
                 : 'bg-stone-900 text-white border-stone-700'
@@ -376,7 +378,7 @@ function AppContent() {
             setAuthInitialMode('login');
             promptAuthRequired('Inicia sesión para ver tu carrito de compras.');
           } else {
-            setIsCartOpen(true);
+            openCart();
           }
         }}
         onOpenAuth={(mode) => {
@@ -795,12 +797,11 @@ function AppContent() {
         <div className="w-full max-w-7xl mx-auto px-6 lg:px-12 flex flex-col sm:flex-row items-center justify-between gap-6">
           <div>
             <div className="flex items-center gap-2">
-              <span
-                className="material-symbols-outlined text-[#835500] text-[28px]"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                room_service
-              </span>
+              <img
+                src="/pwa-192x192.png"
+                alt="Logo de Gusto"
+                className="w-7 h-7 rounded-lg object-cover shadow-2xs"
+              />
               <h2 className="font-display text-xl font-bold text-[#000000] tracking-tight">Gusto</h2>
             </div>
             <p className="text-xs text-[#333333] mt-1">
@@ -879,7 +880,7 @@ function AppContent() {
       {/* Toast Notification Popup */}
       {toast && (
         <div
-          className={`fixed bottom-6 right-6 z-50 max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
+          className={`fixed bottom-6 right-6 z-[90] max-w-md px-5 py-3 rounded-2xl shadow-2xl border text-xs sm:text-sm font-medium flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 ${
             toastVariant === 'warning' || toastVariant === 'error'
               ? 'bg-amber-950 text-amber-100 border-amber-500'
               : 'bg-stone-900 text-white border-stone-700'

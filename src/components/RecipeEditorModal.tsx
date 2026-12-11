@@ -2,7 +2,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Recipe, Ingredient, Step, DietaryTag, RecipeStatus } from '../types';
 import { useApp } from '../context/AppContext';
 import { resizeImageToThumbnail } from '../utils/imageUtils';
-import { toLocalDateTimeInputValue } from '../utils/storeInventoryUtils';
+import {
+  toLocalDateTimeInputValue,
+  parseFlexibleTimestampMs,
+  parseLocalDateTimeToIso,
+} from '../utils/storeInventoryUtils';
 import {
   X,
   Plus,
@@ -61,7 +65,7 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
   const [scheduledDate, setScheduledDate] = useState(
     recipeToEdit?.scheduledPublishDate
       ? toLocalDateTimeInputValue(recipeToEdit.scheduledPublishDate)
-      : toLocalDateTimeInputValue(Date.now() + 86400000 * 3)
+      : toLocalDateTimeInputValue(Date.now() + 5 * 60 * 1000)
   );
 
   // Ingredients: empty array when creating a new recipe
@@ -131,7 +135,7 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
         setScheduledDate(
           recipeToEdit.scheduledPublishDate
             ? toLocalDateTimeInputValue(recipeToEdit.scheduledPublishDate)
-            : toLocalDateTimeInputValue(Date.now() + 86400000 * 3)
+            : toLocalDateTimeInputValue(Date.now() + 5 * 60 * 1000)
         );
         setIngredients(
           recipeToEdit.ingredients && recipeToEdit.ingredients.length > 0
@@ -168,7 +172,7 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
         setVideoUrl('');
         setCoAuthorsText('');
         setStatus('published');
-        setScheduledDate(toLocalDateTimeInputValue(Date.now() + 86400000 * 3));
+        setScheduledDate(toLocalDateTimeInputValue(Date.now() + 5 * 60 * 1000));
         setIngredients([]);
         setSteps([
           {
@@ -296,6 +300,21 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
       return;
     }
 
+    let normalizedScheduledIso: string | undefined = undefined;
+    if (status === 'scheduled') {
+      const parsedIso = parseLocalDateTimeToIso(scheduledDate);
+      const parsedMs = parseFlexibleTimestampMs(scheduledDate);
+      if (!parsedIso || parsedMs === null) {
+        showToast('Selecciona una fecha y hora futura válida para programar la publicación.', 'warning');
+        return;
+      }
+      if (parsedMs <= Date.now()) {
+        showToast('La fecha y hora programada debe ser posterior al momento actual.', 'warning');
+        return;
+      }
+      normalizedScheduledIso = parsedIso;
+    }
+
     const coAuthorsList = coAuthorsText
       .split(',')
       .map((s) => s.trim())
@@ -310,7 +329,7 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
       authorAvatar: recipeToEdit ? recipeToEdit.authorAvatar : currentUser.avatar,
       coAuthors: coAuthorsList,
       status,
-      scheduledPublishDate: status === 'scheduled' ? new Date(scheduledDate).toISOString() : undefined,
+      scheduledPublishDate: normalizedScheduledIso,
       prepTimeMin: Number(prepTimeMin) || 0,
       cookTimeMin: Number(cookTimeMin) || 0,
       servings: Number(servings) || 1,
@@ -335,8 +354,10 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
         onClose();
       }
     } else {
-      createRecipe(recipeData);
-      onClose();
+      const createdId = createRecipe(recipeData);
+      if (createdId) {
+        onClose();
+      }
     }
   };
 
@@ -1256,21 +1277,48 @@ export const RecipeEditorModal: React.FC<RecipeEditorModalProps> = ({
                 {status === 'scheduled' && (
                   <div
                     ref={schedulePickerRef}
-                    className="w-full p-4 bg-white rounded-2xl border border-amber-300 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                    className="w-full p-4 bg-white rounded-2xl border border-amber-300 shadow-2xs space-y-3"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
-                      <span className="text-xs font-bold text-stone-800">
-                        Fecha y Hora de Publicación Automática:
-                      </span>
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
+                        <span className="text-xs font-bold text-stone-800">
+                          Fecha y Hora de Publicación Automática:
+                        </span>
+                      </div>
+                      <input
+                        type="datetime-local"
+                        required
+                        min={toLocalDateTimeInputValue(Date.now() + 60000)}
+                        value={scheduledDate}
+                        onChange={(e) => setScheduledDate(e.target.value)}
+                        className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-stone-800 focus:ring-2 focus:ring-amber-500 bg-white shadow-2xs"
+                      />
                     </div>
-                    <input
-                      type="datetime-local"
-                      required
-                      value={scheduledDate}
-                      onChange={(e) => setScheduledDate(e.target.value)}
-                      className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-stone-800 focus:ring-2 focus:ring-amber-500 bg-white shadow-2xs"
-                    />
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-stone-100">
+                      <span className="text-[11px] text-stone-500 font-medium mr-1">Accesos rápidos:</span>
+                      <button
+                        type="button"
+                        onClick={() => setScheduledDate(toLocalDateTimeInputValue(Date.now() + 2 * 60 * 1000))}
+                        className="px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-semibold cursor-pointer"
+                      >
+                        En 2 minutos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScheduledDate(toLocalDateTimeInputValue(Date.now() + 60 * 60 * 1000))}
+                        className="px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-semibold cursor-pointer"
+                      >
+                        En 1 hora
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScheduledDate(toLocalDateTimeInputValue(Date.now() + 24 * 60 * 60 * 1000))}
+                        className="px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Mañana
+                      </button>
+                    </div>
                   </div>
                 )}
               </>

@@ -37,6 +37,7 @@ export interface UserProfile {
   followersCount: number;
   followingUserIds: string[];
   pinnedRecipeId?: string | null;
+  pinnedProfileRecipeIds?: string[];
   wishlistRecipeIds: string[];
   location?: string | null;
   isBanned?: boolean;
@@ -199,7 +200,7 @@ export interface AppNotification {
   message: string;
   createdAt: string;
   read: boolean;
-  type: 'like' | 'comment' | 'follow' | 'scheduled_published' | 'moderation' | 'badge';
+  type: 'like' | 'comment' | 'follow' | 'scheduled_published' | 'moderation' | 'badge' | 'purchase';
   linkTarget?: string;
 }
 

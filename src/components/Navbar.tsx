@@ -22,6 +22,8 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const {
     currentUser,
+    openAccounts,
+    switchAccount,
     isAuthenticated,
     logoutUser,
     comparingRecipeIds,
@@ -77,15 +79,14 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             <button
               onClick={() => setActiveView('explorar')}
-              className="flex items-center gap-2 cursor-pointer focus:outline-none"
+              className="flex items-center gap-2.5 cursor-pointer focus:outline-none"
               type="button"
             >
-              <span
-                className="material-symbols-outlined text-[28px] text-white"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                room_service
-              </span>
+              <img
+                src="/pwa-192x192.png"
+                alt="Logo de Gusto"
+                className="w-9 h-9 rounded-xl object-cover shadow-xs ring-1 ring-white/30"
+              />
               <span className="font-display text-2xl font-bold tracking-tight text-white leading-none">
                 Gusto
               </span>
@@ -304,6 +305,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                               return { icon: 'favorite', bg: 'bg-rose-500' };
                             case 'moderation':
                               return { icon: 'security', bg: 'bg-purple-600' };
+                            case 'purchase':
+                              return { icon: 'shopping_bag', bg: 'bg-emerald-600' };
                             default:
                               return { icon: 'notifications', bg: 'bg-[#835500]' };
                           }
@@ -436,18 +439,54 @@ export const Navbar: React.FC<NavbarProps> = ({
                         <span>Ver mi perfil</span>
                       </button>
 
+                      {openAccounts.length > 1 && (
+                        <div className="px-2 py-1.5 border-y border-stone-100 space-y-1">
+                          <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider px-1">
+                            Sesiones abiertas ({openAccounts.length})
+                          </div>
+                          {openAccounts
+                            .filter((acc) => acc.id !== currentUser.id)
+                            .map((acc) => (
+                              <button
+                                key={acc.id}
+                                type="button"
+                                onClick={() => {
+                                  switchAccount(acc.id);
+                                  setShowRoleMenu(false);
+                                }}
+                                className="w-full flex items-center gap-2 p-2 rounded-xl text-left text-xs font-semibold hover:bg-amber-50 text-stone-700 transition-colors cursor-pointer"
+                              >
+                                <img
+                                  src={acc.avatar}
+                                  alt={acc.name}
+                                  className="w-6 h-6 rounded-full object-cover shrink-0"
+                                />
+                                <span className="truncate flex-1">{acc.name}</span>
+                                <span className="text-[10px] font-bold text-amber-800">Usar</span>
+                              </button>
+                            ))}
+                        </div>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => {
                           setIsSwitchAccountModalOpen(true);
                           setShowRoleMenu(false);
                         }}
-                        className="w-full flex items-center gap-2 p-2.5 rounded-xl text-left text-xs font-semibold hover:bg-amber-50 text-stone-700 transition-colors cursor-pointer"
+                        className="w-full flex items-center justify-between gap-2 p-2.5 rounded-xl text-left text-xs font-semibold hover:bg-amber-50 text-stone-700 transition-colors cursor-pointer"
                       >
-                        <span className="material-symbols-outlined text-[#835500] text-[18px]">
-                          switch_account
+                        <span className="flex items-center gap-2">
+                          <span className="material-symbols-outlined text-[#835500] text-[18px]">
+                            switch_account
+                          </span>
+                          <span>Cambiar o agregar cuenta</span>
                         </span>
-                        <span>Cambiar de cuenta (ventana)</span>
+                        {openAccounts.length > 1 && (
+                          <span className="text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded-full">
+                            {openAccounts.length}
+                          </span>
+                        )}
                       </button>
 
                       <button
@@ -486,12 +525,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               {/* Drawer Header */}
               <div className="bg-[#E09F3E] text-white p-4 flex items-center justify-between shadow-xs shrink-0">
                 <div className="flex items-center gap-2.5">
-                  <span
-                    className="material-symbols-outlined text-[28px] text-white"
-                    style={{ fontVariationSettings: "'FILL' 1" }}
-                  >
-                    room_service
-                  </span>
+                  <img
+                    src="/pwa-192x192.png"
+                    alt="Logo de Gusto"
+                    className="w-8 h-8 rounded-xl object-cover shadow-xs ring-1 ring-white/30 shrink-0"
+                  />
                   <div>
                     <span className="font-display text-xl font-bold tracking-tight text-white leading-none block">
                       Gusto
@@ -781,7 +819,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         <span className="material-symbols-outlined text-[18px]">
                           switch_account
                         </span>
-                        <span>Cambiar de cuenta</span>
+                        <span>
+                          Cambiar de cuenta{openAccounts.length > 1 ? ` (${openAccounts.length} abiertas)` : ''}
+                        </span>
                       </button>
 
                       <button

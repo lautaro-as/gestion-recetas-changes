@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   ARGENTINA_ZONES,
+  ASSOCIATED_ECOMMERCE_STORES,
+  getAssociatedStoreSearchUrl,
   normalizeZone,
   resolveIngredientStock,
 } from '../utils/storeInventoryUtils';
@@ -16,7 +18,8 @@ import {
   Square,
   BadgeCheck,
   MapPin,
-  Clock
+  Clock,
+  ExternalLink
 } from 'lucide-react';
 
 interface ShoppingCartDrawerProps {
@@ -59,13 +62,17 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
     saved: number;
     zone: string;
     storeLabel: string;
+    querySummary: string;
   } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setSelectedZone(normalizeZone(currentUser.location));
+      if (cart.length > 0) {
+        setCheckoutComplete(false);
+      }
     }
-  }, [isOpen, currentUser.location]);
+  }, [isOpen, currentUser.location, cart.length]);
 
   if (!isOpen) return null;
 
@@ -112,6 +119,11 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
     if (itemsToBuy.length === 0 || hasOutOfStock || isCheckingOut) return;
     setIsCheckingOut(true);
     try {
+      const querySummary = itemsToBuy
+        .slice(0, 3)
+        .map((it) => it.ingredient?.name)
+        .filter(Boolean)
+        .join(' ') || 'ingredientes cocina';
       const snapshot = {
         total: grandTotal,
         count: itemsToBuy.length,
@@ -120,6 +132,7 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
         storeLabel: selectedStoreFilter === 'Todas'
           ? 'Coto, Carrefour, Jumbo, Día y Mercado Central'
           : selectedStoreFilter,
+        querySummary,
       };
       const ok = await completeCartCheckout(itemsToBuy, selectedZone);
       if (ok) {
@@ -132,7 +145,7 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
+    <div className="fixed inset-0 z-[70] flex justify-end bg-black/60 backdrop-blur-xs">
       <div className="relative w-full max-w-md bg-white h-full shadow-2xl flex flex-col justify-between overflow-hidden animate-in slide-in-from-right duration-300">
         {/* Header */}
         <div className="px-6 py-5 bg-[#E09F3E] text-white flex items-center justify-between shrink-0 shadow-sm">
@@ -190,6 +203,25 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
                   <span>$ {lastOrderSummary.saved.toLocaleString('es-AR')}</span>
                 </div>
               )}
+            </div>
+            <div className="p-3.5 bg-amber-50/70 rounded-2xl border border-amber-200/80 text-left space-y-2">
+              <span className="block text-[11px] font-bold text-[#835500]">
+                Ir a la tienda asociada para completar el envío externo:
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {ASSOCIATED_ECOMMERCE_STORES.map((store) => (
+                  <a
+                    key={store.id}
+                    href={getAssociatedStoreSearchUrl(store.id, lastOrderSummary.querySummary)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white hover:bg-amber-100 border border-amber-200 text-[11px] font-semibold text-stone-800 hover:text-[#835500] transition-colors"
+                  >
+                    <span>{store.shortLabel}</span>
+                    <ExternalLink className="w-3 h-3 text-amber-700" />
+                  </a>
+                ))}
+              </div>
             </div>
             <button
               onClick={() => {
@@ -381,9 +413,20 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
                           <div className="text-[11px] text-stone-500 mt-0.5">
                             Receta: <strong className="text-stone-700">{item.recipeTitle}</strong>
                           </div>
-                          <div className="text-[10px] text-stone-500 mt-0.5 flex items-center gap-1">
-                            <Store className="w-3 h-3 text-stone-400 shrink-0" />
-                            <span className="font-semibold text-stone-700">{stock.storeName}</span>
+                          <div className="text-[10px] text-stone-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                            <span className="flex items-center gap-1">
+                              <Store className="w-3 h-3 text-stone-400 shrink-0" />
+                              <span className="font-semibold text-stone-700">{stock.storeName}</span>
+                            </span>
+                            <a
+                              href={getAssociatedStoreSearchUrl(stock.storeName, item.ingredient.name)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-0.5 text-[#835500] hover:underline font-semibold"
+                            >
+                              <span>Ver en tienda</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
                           </div>
                           <div className="text-[10px] text-stone-400 mt-0.5 flex items-center gap-1">
                             <MapPin className="w-3 h-3 text-stone-400 shrink-0" />
@@ -515,9 +558,39 @@ export const ShoppingCartDrawer: React.FC<ShoppingCartDrawerProps> = ({
                   ? 'Confirmando stock y pedido...'
                   : hasOutOfStock
                   ? 'Revisa ítems sin stock para continuar'
-                  : `Comprar en Tiendas Asociadas ($ ${grandTotal.toLocaleString('es-AR')})`}
+                  : `Confirmar Compra ($ ${grandTotal.toLocaleString('es-AR')})`}
               </span>
             </button>
+
+            {itemsToBuy.length > 0 && (() => {
+              const queryNames =
+                itemsToBuy
+                  .slice(0, 3)
+                  .map((it) => it.ingredient?.name)
+                  .filter(Boolean)
+                  .join(' ') || 'ingredientes cocina';
+              return (
+                <div className="pt-1 space-y-1.5">
+                  <span className="block text-[10px] font-bold text-stone-500 uppercase tracking-wide">
+                    Abrir catálogo externo en tiendas asociadas:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ASSOCIATED_ECOMMERCE_STORES.map((store) => (
+                      <a
+                        key={store.id}
+                        href={getAssociatedStoreSearchUrl(store.id, queryNames)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white hover:bg-amber-50 border border-stone-200 hover:border-amber-300 text-[10px] font-semibold text-stone-700 hover:text-[#835500] transition-colors"
+                      >
+                        <span>{store.shortLabel}</span>
+                        <ExternalLink className="w-2.5 h-2.5 text-amber-700" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>

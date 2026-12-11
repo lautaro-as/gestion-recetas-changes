@@ -22,6 +22,7 @@
         "followersCount": { "type": "number" },
         "followingUserIds": { "type": "array" },
         "pinnedRecipeId": { "type": "string", "maxLength": 128 },
+        "pinnedProfileRecipeIds": { "type": "array" },
         "wishlistRecipeIds": { "type": "array" },
         "location": { "type": "string", "maxLength": 100 },
         "isBanned": { "type": "boolean" },

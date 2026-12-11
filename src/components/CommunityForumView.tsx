@@ -845,12 +845,13 @@ export const CommunityForumView: React.FC = () => {
             </div>
 
             <div className="flex flex-col gap-3.5">
-              {allUsers.length === 0 ? (
+              {allUsers.filter((u) => Boolean(u?.id) && !u.isBanned).length === 0 ? (
                 <p className="py-3 text-center text-stone-400 text-xs">
                   Aún no hay cocineros registrados en la comunidad.
                 </p>
               ) : (
                 [...allUsers]
+                  .filter((u) => Boolean(u?.id) && !u.isBanned)
                   .sort((a, b) => (b.followersCount || 0) - (a.followersCount || 0))
                   .slice(0, 3)
                   .map((chef, idx) => {
