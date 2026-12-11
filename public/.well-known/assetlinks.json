@@ -3,6 +3,6 @@
       "target": {
         "namespace": "android_app",
         "package_name": "app.vercel.gusto_recetas.twa",
-        "sha256_cert_fingerprints": ["EF:59:C5:DC:07:CF:63:3C:F2:9C:33:95:0A:78:AB:64:31:0C:34:4D:B4:88:8C:87:8C:7F:BA:30:09:A1:46:71"]
+        "sha256_cert_fingerprints": ["75:96:DC:F2:41:7E:33:3E:B8:65:51:CD:0C:E8:5E:8B:91:44:CD:73:7D:C1:E8:4D:37:0C:94:4D:4F:FC:64:AF"]
       }
     }]
